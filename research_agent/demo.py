@@ -1,0 +1,182 @@
+"""Demo backend: the real agent graph and middleware, without model calls.
+
+Served as the `research_lead_demo` graph so the web UI can be developed and
+shown without a Claude key or API cost:
+
+- DemoLeadModel  a scripted stand-in for the lead model that follows the usual
+                 plan -> parallel research -> list -> analyse -> write -> critique path
+- run_search     REAL database searches (OpenAlex, arXiv, Crossref) and the real
+                 ranking, just without the Haiku agent choosing databases
+- run_analyst / run_writer / run_critic
+                 templates filled from paper metadata; every output says it is a demo
+
+Nothing produced here should be presented as a real review.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+from research_agent import papers as P
+from research_agent.config import get_settings
+from research_agent.sources import SOURCES
+from research_agent.subagents import LiteratureAnalysis, Theme, _emit_source
+
+DEMO_NOTE = "Demo mode: no language model was called."
+DEMO_SOURCES = ("openalex", "arxiv", "crossref")
+
+
+# ── Scripted lead ─────────────────────────────────────────────────────────
+
+def _sub_questions(topic: str) -> list[str]:
+    return [topic, f"{topic} methods and benchmarks", f"{topic} limitations and open problems"]
+
+
+class DemoLeadModel(BaseChatModel):
+    """Decides the next step from which tools have already run in this thread."""
+
+    @property
+    def _llm_type(self) -> str:
+        return "demo-lead"
+
+    def bind_tools(self, tools: Any, **kwargs: Any):
+        return self
+
+    def _generate(self, messages: list[BaseMessage], stop: Any = None,
+                  run_manager: Any = None, **kwargs: Any) -> ChatResult:
+        topic = next((str(m.content).removeprefix("Write a literature review on: ")
+                      for m in messages if m.type == "human"), "the topic")
+        done = [m for m in messages if isinstance(m, ToolMessage)]
+        names = [m.name for m in done]
+        step = len([m for m in messages if m.type == "ai"])
+
+        def calls(*items: tuple[str, dict]) -> AIMessage:
+            return AIMessage("", tool_calls=[
+                {"name": n, "args": a, "id": f"demo_{step}_{i}", "type": "tool_call"}
+                for i, (n, a) in enumerate(items)])
+
+        qs = _sub_questions(topic)
+        todos = [
+            {"content": "Search the literature (3 sub-questions in parallel)", "status": "in_progress"},
+            {"content": "Review the paper list", "status": "pending"},
+            {"content": "Analyse themes, contradictions and gaps", "status": "pending"},
+            {"content": "Write the review (after human approval)", "status": "pending"},
+            {"content": "Critique and finish", "status": "pending"},
+        ]
+
+        def todo_state(n_done: int) -> list[dict]:
+            return [{**t, "status": "completed" if i < n_done else "in_progress" if i == n_done else "pending"}
+                    for i, t in enumerate(todos)]
+
+        if "research" not in names:
+            msg = calls(("write_todos", {"todos": todo_state(0)}),
+                        *[("research", {"sub_question": q}) for q in qs])
+        elif "list_papers" not in names:
+            msg = calls(("write_todos", {"todos": todo_state(1)}), ("list_papers", {}))
+        elif "analyze_literature" not in names:
+            msg = calls(("write_todos", {"todos": todo_state(2)}), ("analyze_literature", {}))
+        elif "write_review" not in names:
+            msg = calls(("write_todos", {"todos": todo_state(3)}),
+                        ("write_review", {"instructions": "Organise by sub-question; flag gaps."}))
+        elif done[-1].name == "write_review" and done[-1].status == "error":
+            msg = AIMessage(f"The reviewer rejected the paper set: {done[-1].content}\n\n"
+                            f"In a live run I would adjust the search and try again. ({DEMO_NOTE})")
+        elif "critique_review" not in names:
+            msg = calls(("write_todos", {"todos": todo_state(4)}), ("critique_review", {}))
+        elif names[-1] == "critique_review":
+            msg = calls(("write_todos", {"todos": todo_state(5)}))
+        else:
+            msg = AIMessage(f"Finished the demo review of **{topic}**. The paper list and "
+                            f"references are real search results; the review text and scores "
+                            f"are templates. {DEMO_NOTE} Switch to Live mode for a real review.")
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+
+# ── Subagent stand-ins ────────────────────────────────────────────────────
+
+def run_search(sub_question: str) -> tuple[list[P.Paper], str, list[str]]:
+    s = get_settings()
+
+    def one(name: str) -> tuple[str, list[P.Paper]]:
+        try:
+            return name, SOURCES[name](sub_question, s.results_per_source)
+        except Exception:
+            return name, []
+
+    with ThreadPoolExecutor(max_workers=len(DEMO_SOURCES)) as pool:
+        results = list(pool.map(one, DEMO_SOURCES))
+    found: list[P.Paper] = []
+    used = []
+    for name, batch in results:
+        _emit_source(name, sub_question, len(batch))
+        if batch:
+            used.append(name)
+            found.extend(batch)
+    top = P.rank(sub_question, P.dedupe(found), keep=s.papers_per_question, min_year=s.min_year)
+    return top, f"Searched {', '.join(DEMO_SOURCES)} directly. {DEMO_NOTE}", used
+
+
+def run_analyst(topic: str, store: dict[str, dict[str, Any]], focus: str = "") -> LiteratureAnalysis:
+    papers = P.active_papers(store)
+    by_q: dict[str, list[str]] = {}
+    for p in papers:
+        for q in p.get("found_by") or ["other"]:
+            by_q.setdefault(q, []).append(p["ref"])
+    years = sorted(p["year"] for p in papers if p.get("year"))
+    themes = [Theme(title=q, summary=f"{len(refs)} papers matched this sub-question. {DEMO_NOTE}", refs=refs)
+              for q, refs in by_q.items()]
+    trend = (f"Retrieved papers span {years[0]}-{years[-1]}." if years else "No publication years available.")
+    return LiteratureAnalysis(
+        themes=themes, contradictions=[], methodology=[DEMO_NOTE], trends=[trend],
+        limitations=[f"{DEMO_NOTE} Limitations need a model to read the abstracts."],
+        gaps=[f"{DEMO_NOTE} Gaps need a model to read the abstracts."],
+    )
+
+
+def _first_sentence(text: str | None) -> str:
+    if not text:
+        return "No abstract available."
+    text = " ".join(text.split())
+    end = text.find(". ")
+    return (text[: end + 1] if 0 < end < 300 else text[:300].rstrip() + "…")
+
+
+def run_writer(topic: str, store: dict[str, dict[str, Any]], analysis: dict[str, Any] | None,
+               instructions: str, previous_draft: str = "", critique: dict[str, Any] | None = None) -> str:
+    papers = P.active_papers(store)
+    sections: dict[str, list[dict]] = {}
+    for p in papers:
+        sections.setdefault((p.get("found_by") or ["Other"])[0], []).append(p)
+    out = [f"# {topic}: demo review", "",
+           f"> **{DEMO_NOTE}** This page is a template filled from the metadata of real search "
+           "results, to show the interface. Run in Live mode for an actual literature review.", "",
+           "## Introduction", "",
+           f"The search agents retrieved {len(papers)} papers across {len(sections)} sub-questions."]
+    for q, items in sections.items():
+        out += ["", f"## {q[:1].upper() + q[1:]}", ""]
+        for p in items:
+            out.append(f"- **{p['title']}** ({p.get('year') or 'n.d.'}) [{p['ref']}]: "
+                       f"{_first_sentence(p.get('abstract'))}")
+    out += ["", "## Conclusion", "", f"{DEMO_NOTE} A real run would synthesise these sources."]
+    return "\n".join(out)
+
+
+def run_critic(topic: str, store: dict[str, dict[str, Any]], draft: str) -> dict[str, Any]:
+    check = P.check_citations(draft, store)
+    to_score = lambda rate: max(1, min(5, round(1 + 4 * rate)))
+    result = {
+        "coverage": to_score(check["coverage_rate"]),
+        "grounding": to_score(check["grounding_rate"]),
+        "synthesis": 1, "critical_depth": 1, "structure": 3,
+        "issues": [f"{DEMO_NOTE} Synthesis and critical depth are not assessed in demo mode;"
+                   " coverage and grounding come from the citation check."],
+        "missing_topics": [], "verdict": "accept", "citation_check": check,
+    }
+    keys = ("coverage", "grounding", "synthesis", "critical_depth", "structure")
+    result["mean_score"] = round(sum(result[k] for k in keys) / len(keys), 2)
+    return result

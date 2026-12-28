@@ -1,0 +1,10 @@
+{
+  "dependencies": [
+    "."
+  ],
+  "graphs": {
+    "research_lead": "./research_agent/lead.py:make_graph",
+    "research_lead_demo": "./research_agent/lead.py:make_demo_graph"
+  },
+  "env": ".env"
+}
