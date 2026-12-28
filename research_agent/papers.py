@@ -7,14 +7,26 @@ search subagents, relevance ranking, citation checking and the bibliography.
 
 from __future__ import annotations
 
+import html
 import math
 import re
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 CITATION_RE = re.compile(r"\[(P\d+)\]")
 _WORD_RE = re.compile(r"[a-z0-9]+")
+_TAG_RE = re.compile(r"<[^>]{1,200}>")
+_LEADING_LABEL_RE = re.compile(r"^(?:abstract|summary)\s*[:.]?\s+", re.I)
+
+
+def clean_text(text: str | None) -> str | None:
+    """Strip markup that some databases leave in abstracts and titles (JATS XML
+    such as <jats:p>, HTML tags and entities) and a leading "Abstract" label."""
+    if not text:
+        return text
+    text = " ".join(html.unescape(_TAG_RE.sub(" ", text)).split())
+    return _LEADING_LABEL_RE.sub("", text) or None
 _STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "into", "is",
     "it", "of", "on", "or", "that", "the", "their", "this", "to", "using", "via", "with",
@@ -38,6 +50,11 @@ class Paper(BaseModel):
     relevance: float = 0.0          # 0..1 score against the sub-question that found it
     found_by: list[str] = Field(default_factory=list)  # sub-questions that surfaced it
     excluded: bool = False          # set by a human or the lead via drop_papers
+
+    @field_validator("title", "abstract", mode="before")
+    @classmethod
+    def _strip_markup(cls, value: Any) -> Any:
+        return clean_text(value) if isinstance(value, str) else value
 
 
 def normalize_title(title: str) -> str:
@@ -214,11 +231,11 @@ def format_paper_line(p: dict[str, Any], abstract_chars: int = 0) -> str:
     if len(p.get("authors", [])) > 3:
         authors += " et al."
     line = (
-        f"[{p.get('ref')}] {p.get('title')} - {authors} ({p.get('year') or 'n.d.'}). "
+        f"[{p.get('ref')}] {clean_text(p.get('title'))} - {authors} ({p.get('year') or 'n.d.'}). "
         f"{p.get('venue') or p.get('source')}. Citations: {p.get('citations', 0)}."
     )
     if abstract_chars and p.get("abstract"):
-        line += f"\n    Abstract: {p['abstract'][:abstract_chars]}"
+        line += f"\n    Abstract: {(clean_text(p['abstract']) or '')[:abstract_chars]}"
     return line
 
 

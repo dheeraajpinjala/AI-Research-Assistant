@@ -147,7 +147,34 @@ def _first_sentence(text: str | None) -> str:
 
 
 def run_writer(topic: str, store: dict[str, dict[str, Any]], analysis: dict[str, Any] | None,
-               instructions: str, previous_draft: str = "", critique: dict[str, Any] | None = None) -> str:
+               instructions: str, previous_draft: str = "", critique: dict[str, Any] | None = None,
+               ) -> tuple[str, dict[str, Any]]:
+    draft = _demo_draft(topic, store)
+    return draft, _demo_verification(draft, store)
+
+
+def _demo_verification(draft: str, store: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """No model in Demo mode, so only code checks: a sentence that quotes its
+    paper's abstract word for word is supported; one with numbers the paper
+    doesn't contain is partly supported; anything else is unchecked."""
+    from research_agent import grounding as G
+    by_ref = G.papers_by_ref(store)
+    sentences = []
+    for c in G.extract_claims(draft):
+        abstract = " ".join(" ".join(((by_ref.get(r) or {}).get("abstract") or "").split()) for r in c.refs)
+        quoted = c.text.split("]: ", 1)[-1].strip().rstrip(".…")
+        if missing := G.missing_numbers(c, by_ref):
+            status, reason = "partly", f"numbers not in the cited paper: {', '.join(missing)}"
+        elif len(quoted) > 20 and quoted in abstract:
+            status, reason = "supported", "Quotes the paper's abstract word for word (code check)."
+        else:
+            status, reason = "unchecked", "Demo mode runs no model, so this sentence wasn't checked."
+        sentences.append({"text": c.text, "refs": c.refs, "status": status, "reason": reason})
+    return {"sentences": sentences, "counts": G.status_counts(sentences), "claims": len(sentences),
+            "flagged": 0, "fixed": 0, "deleted": 0, "demo": True}
+
+
+def _demo_draft(topic: str, store: dict[str, dict[str, Any]]) -> str:
     papers = P.active_papers(store)
     sections: dict[str, list[dict]] = {}
     for p in papers:

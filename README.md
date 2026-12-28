@@ -118,7 +118,7 @@ Then open http://localhost:5180. The page always shows one of four screens:
 1. **Start:** type a topic and press Start review.
 2. **Working:** "Step N of 4" (finding papers, analysing, writing, checking) and how many papers have been found. The review appears on this page when it's ready. "What the agents are doing" opens the step-by-step log.
 3. **Needs your approval:** once per review, before the first draft. Untick papers that don't belong, optionally say what to focus on, then write the review, or ask for more papers. Revisions after the critique don't ask again.
-4. **Your literature review:** the review with linked citations and references, and a Download button. "How this review was made" holds the critic's scores and notes, every paper found and the agents' steps.
+4. **Your literature review:** the review with linked citations and references, and a Download button. Above the review, **Source check** says how many cited sentences are backed by their papers, which were rewritten to match them, and lists the ones to check before relying on them, with the reason for each. The same list is added to the downloaded file. "How this review was made" holds the critic's scores and notes, every paper found and the agents' steps.
 
 The left column, "Your reviews", lists every review with its status (Ready, Working…, Needs your approval, Stopped), read from the agent server, so it stays right after a reload. Reviews are checkpointed and can be reopened at any time.
 
@@ -151,6 +151,22 @@ Creates a 12-topic dataset in LangSmith on first run (`evals/topics.py`) and sco
 Both judges use `JUDGE_MODEL`, a different model from the writer and the in-loop critic (Sonnet on Anthropic, `qwen/qwen3.8-27b` on Groq), so the agent isn't graded by the model that wrote the review. The claim judge checks every claim in one call per review. Both claim checks know only the abstracts, so a claim taken from a paper's full text counts as unsupported.
 
 To score an existing experiment with new evaluators without re-running the agent: `Client().evaluate("<experiment name>", evaluators=[...])`.
+
+### Check the judge against a person
+
+The claim judge is a model grading a model, so check it against your own reading before trusting its scores:
+
+```bash
+python -m evals.label_claims groq-baseline-aa216cd7   # any experiment names
+```
+
+This grades every cited sentence in those experiments' reviews and puts one item per sentence in the `claim-check-labels` annotation queue in LangSmith, showing the sentence and exactly the paper text the judge saw. Label each one supported, partly or not supported (keep the output closed so the judge's answer doesn't sway you). Then:
+
+```bash
+python -m evals.judge_agreement
+```
+
+prints how often the judge agrees with you (exact labels, and "fully supported or not", which is what `claims_supported` counts), Cohen's kappa, a confusion table and the disagreements to read. Reruns skip sentences already in the queue.
 
 Compare experiments in the LangSmith UI, for example different lead models or effort levels.
 

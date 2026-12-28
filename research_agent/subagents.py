@@ -187,7 +187,10 @@ Rules:
 
 
 def run_writer(topic: str, store: dict[str, dict[str, Any]], analysis: dict[str, Any] | None,
-               instructions: str, previous_draft: str = "", critique: dict[str, Any] | None = None) -> str:
+               instructions: str, previous_draft: str = "", critique: dict[str, Any] | None = None,
+               ) -> tuple[str, dict[str, Any] | None]:
+    """Returns the draft and, when the claim check ran, what it found per cited
+    sentence (shown to the reader). The check is skipped with VERIFY_CLAIMS=0."""
     papers = P.active_papers(store)
     listing = "\n".join(P.format_paper_line(p, abstract_chars=get_settings().writer_abstract_chars) for p in papers)
     parts = [f"Topic: {topic}", f"Instructions from the research lead: {instructions or 'none'}"]
@@ -201,12 +204,12 @@ def run_writer(topic: str, store: dict[str, dict[str, Any]], analysis: dict[str,
     s = get_settings()
     reply = models.writer_model().invoke([SystemMessage(WRITER_PROMPT.format(words=s.review_words)), HumanMessage("\n\n".join(parts))])
     draft = P.normalize_citations(reply.text, {p["ref"] for p in papers if p.get("ref")})
-    if s.verify_claims:
-        draft = _verify_draft(draft, store, s)
-    return draft
+    if not s.verify_claims:
+        return draft, None
+    return _verify_draft(draft, store, s)
 
 
-def _verify_draft(draft: str, store: dict[str, dict[str, Any]], s) -> str:
+def _verify_draft(draft: str, store: dict[str, dict[str, Any]], s) -> tuple[str, dict[str, Any] | None]:
     """Rewrite or remove sentences that claim more than their cited papers say.
     A failed check keeps the unverified draft rather than losing the review."""
     from research_agent import grounding as G
@@ -215,9 +218,10 @@ def _verify_draft(draft: str, store: dict[str, dict[str, Any]], s) -> str:
                                           fixer=models.fixer_model(s), settings=s)
     except Exception as exc:  # noqa: BLE001 - the draft is still usable
         _emit_writer({"event": "verify_failed", "error": type(exc).__name__})
-        return draft
+        return draft, None
+    sentences = report.pop("sentences", [])
     _emit_writer({"event": "verified", **report})
-    return fixed
+    return fixed, {"sentences": sentences, "counts": G.status_counts(sentences), **report}
 
 
 def _emit_writer(payload: dict[str, Any]) -> None:

@@ -239,6 +239,7 @@ def fix_unsupported(draft: str, store: dict[str, dict[str, Any]], *, grader: Any
     claims = [c for c in extract_claims(draft) if checkable(c, by_ref)][:MAX_CLAIMS]
     report: dict[str, Any] = {"claims": len(claims), "flagged": 0, "fixed": 0, "deleted": 0}
     if not claims:
+        report["sentences"] = []
         return draft, report
 
     verdicts = check_claims(claims, by_ref, grader, settings)
@@ -253,6 +254,7 @@ def fix_unsupported(draft: str, store: dict[str, dict[str, Any]], *, grader: Any
             flagged[c.id] = "; ".join(reasons)
     report["flagged"] = len(flagged)
     if not flagged:
+        report["sentences"] = sentence_statuses(draft, claims, verdicts, flagged, {})
         return draft, report
 
     by_id = {c.id: c for c in claims}
@@ -277,4 +279,45 @@ def fix_unsupported(draft: str, store: dict[str, dict[str, Any]], *, grader: Any
     report["deleted"] = sum(1 for r in fixes.values() if not r.strip())
     report["table_rows_fixed"] = sum(1 for cid in fixes if by_id[cid].in_table)
     report["rejected"] = rejected
-    return apply_fixes(draft, by_id, fixes), report
+    fixed = apply_fixes(draft, by_id, fixes)
+    report["sentences"] = sentence_statuses(fixed, claims, verdicts, flagged, fixes)
+    return fixed, report
+
+
+# ═══ What the reader sees ════════════════════════════════════════════════
+
+STATUSES = ("supported", "revised", "partly", "not_supported", "unchecked")
+
+
+def sentence_statuses(final: str, claims: list[Claim], verdicts: dict[int, ClaimVerdict],
+                      flagged: dict[int, str], fixes: dict[int, str]) -> list[dict[str, Any]]:
+    """One entry per cited sentence left in the final draft, for the review screen:
+
+    - supported      the check found it backed by the cited papers
+    - revised        it failed the check and was rewritten from the papers (not re-checked)
+    - partly / not_supported  it failed the check and could not be fixed
+    - unchecked      the check skipped it
+
+    Deleted sentences are left out: they are no longer in the review."""
+    out = []
+    for c in claims:
+        replacement = fixes.get(c.id)
+        if replacement is not None and not replacement.strip():
+            continue                                    # deleted
+        if replacement and replacement.strip() in final:
+            out.append({"text": replacement.strip(), "refs": c.refs, "status": "revised",
+                        "reason": flagged.get(c.id, ""), "original": c.text})
+            continue
+        if c.id in flagged:
+            verdict = verdicts.get(c.id)
+            status = verdict.verdict if verdict and verdict.verdict != "supported" else "partly"
+            out.append({"text": c.text, "refs": c.refs, "status": status, "reason": flagged[c.id]})
+        elif c.id in verdicts:
+            out.append({"text": c.text, "refs": c.refs, "status": "supported", "reason": verdicts[c.id].reason})
+        else:
+            out.append({"text": c.text, "refs": c.refs, "status": "unchecked", "reason": ""})
+    return out
+
+
+def status_counts(sentences: list[dict[str, Any]]) -> dict[str, int]:
+    return {s: sum(1 for x in sentences if x["status"] == s) for s in STATUSES}

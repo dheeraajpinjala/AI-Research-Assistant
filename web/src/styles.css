@@ -324,3 +324,33 @@ a.cite.unknown { background: var(--bad-soft); color: var(--bad); }
   .review-head { flex-direction: column; }
   .papers td:nth-child(5), .papers th:nth-child(5), .papers td:nth-child(6), .papers th:nth-child(6) { display: none; }
 }
+
+/* ── Source check ─────────────────────────────────────────────────────── */
+.source-check { margin-bottom: 16px; }
+.source-check h2 { font-size: 15px; font-weight: 650; margin-bottom: 6px; }
+.source-check h3 { font-size: 13.5px; font-weight: 650; margin: 14px 0 8px; }
+.source-check .mute { color: var(--mute); }
+.check-bar { display: flex; height: 10px; border-radius: 99px; overflow: hidden; margin: 12px 0 8px; background: var(--panel-2); gap: 2px; }
+.check-bar .seg { display: block; min-width: 6px; }
+.seg.supported, .dot.supported { background: var(--ok); }
+.seg.revised, .dot.revised { background: var(--accent); }
+.seg.partly, .dot.partly { background: var(--warn); }
+.seg.not_supported, .dot.not_supported { background: var(--bad); }
+.seg.unchecked, .dot.unchecked { background: var(--line-2); }
+.check-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; padding: 0; margin: 0; font-size: 12.5px; color: var(--ink-2); }
+.check-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.check-legend .dot { width: 9px; height: 9px; border-radius: 99px; display: inline-block; }
+.check-list ul, .check-all ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.check-row { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel-2); }
+.check-text { margin: 6px 0 0; font-family: var(--serif); font-size: 14.5px; line-height: 1.5; color: var(--ink); }
+.check-why { margin: 4px 0 0; font-size: 12.5px; color: var(--mute); }
+.check-why s { color: var(--mute); }
+.check-pill { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px; }
+.check-pill.supported { background: var(--ok-soft); color: var(--ok); }
+.check-pill.revised { background: var(--accent-soft); color: var(--accent); }
+.check-pill.partly { background: var(--warn-soft); color: var(--warn); }
+.check-pill.not_supported { background: var(--bad-soft); color: var(--bad); }
+.check-pill.unchecked { background: var(--panel); color: var(--mute); border: 1px solid var(--line); }
+.check-all { margin-top: 12px; }
+.check-all > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-2); margin-bottom: 8px; }
+.source-check .fine { margin-top: 12px; font-size: 12px; color: var(--mute); }

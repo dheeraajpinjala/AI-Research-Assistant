@@ -211,3 +211,21 @@ def test_short_closing_message_is_not_mistaken_for_a_review():
     assert lead.looks_like_review(AIMessage(SELF_WRITTEN))
     cut = AIMessage("**Literature Review**\n\n" + "word " * 100, response_metadata={"finish_reason": "length"})
     assert lead.looks_like_review(cut)
+
+
+def test_verification_is_saved_with_the_draft(stubs, monkeypatch):
+    verification = {"sentences": [{"text": "x [P1]", "refs": ["P1"], "status": "supported", "reason": ""}],
+                    "counts": {"supported": 1, "revised": 0, "partly": 0, "not_supported": 0, "unchecked": 0},
+                    "deleted": 0}
+    monkeypatch.setattr(subagents, "run_writer", lambda *a, **k: ("Review citing [P1].", verification))
+    agent = build([
+        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1)]),
+        AIMessage("", tool_calls=[call("write_review", {"instructions": "x"}, 2)]),
+        AIMessage("Done."),
+    ])
+    config = {"configurable": {"thread_id": "t-ver"}}
+    agent.invoke(lead.initial_input("topic"), config)
+    final = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config)
+    assert final["draft"] == "Review citing [P1]." and final["verification"] == verification
+    note = [m for m in final["messages"] if m.type == "tool" and m.name == "write_review"][0].text
+    assert "Claim check: 1 supported" in note

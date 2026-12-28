@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ActionRequest, Decision, Mode, Paper, ResearchState, Todo } from "../types";
 import type { ActivityItem } from "../lib/activity";
 import type { Stage } from "../lib/stages";
+import { SourceCheck } from "./SourceCheck";
 import { activePapers, authorLine, citedRefs, paperLink } from "../lib/research";
 import { ActivityFeed, PlanList } from "./ActivityFeed";
 import { AllPapers, ReviewBody, Scores, VERDICT, downloadReview } from "./ReviewView";
@@ -245,9 +246,12 @@ export function ReviewScreen({ state, items, note }: ReviewProps) {
   const invented = cc ? cc.unknown_refs.length + cc.excluded_refs_cited.length : 0;
   const found = activePapers(state).length;
   const words = (state.draft ?? "").split(/\s+/).filter(Boolean).length;
+  const v = state.verification;
+  const backed = v && v.sentences.length ? `${v.counts.supported + v.counts.revised} of ${v.sentences.length} claims backed by sources` : null;
 
   const facts = [
     `${cited} papers cited`,
+    backed,
     c ? (invented ? `${invented} citations not in the paper list` : cited ? "all citations checked" : "no citations found") : null,
     c ? `critic's score ${c.mean_score.toFixed(1)}/5` : null,
     `${words.toLocaleString()} words`,
@@ -263,6 +267,8 @@ export function ReviewScreen({ state, items, note }: ReviewProps) {
         <button className="btn primary" onClick={() => downloadReview(state)}>Download</button>
       </div>
       {note && <p className="banner warn">{note}</p>}
+
+      <SourceCheck verification={state.verification} />
 
       <article className="card paper-sheet">
         <ReviewBody state={state} />

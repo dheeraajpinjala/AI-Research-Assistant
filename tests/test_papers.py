@@ -70,3 +70,11 @@ def test_normalize_citations():
     assert out == ("RAG [P1] helps; see [P2][P8] and [P3]’s method. Already [P1]. "
                    "Unknown (P99) and P42. **[P2] (Stable)**")
     assert normalize_citations("(P1, P99)", valid) == "([P1], P99)"
+
+
+def test_markup_is_stripped_from_abstracts_and_titles():
+    p = P.Paper(title="Graph <i>neural</i> networks", source="x",
+                abstract="<jats:title>Abstract</jats:title> <jats:p>Accurate &amp; fast traffic prediction.</jats:p>")
+    assert p.title == "Graph neural networks"
+    assert p.abstract == "Accurate & fast traffic prediction."
+    assert P.Paper(title="t", source="x", abstract="Abstract: Plain text.").abstract == "Plain text."

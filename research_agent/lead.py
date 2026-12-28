@@ -49,6 +49,9 @@ class ResearchState(AgentState):
     analysis: NotRequired[dict[str, Any]]
     draft: NotRequired[str]
     critique: NotRequired[dict[str, Any]]
+    # The claim check's result for each cited sentence of the current draft
+    # (research_agent/grounding.py); None when the check didn't run.
+    verification: NotRequired[dict[str, Any] | None]
     review_guard_nudges: NotRequired[int]
 
 
@@ -158,15 +161,26 @@ def write_review(instructions: str, runtime: ToolRuntime, exclude_refs: list[str
     if not P.active_papers(store):
         return _reply(runtime, "No papers to write from; research first.", papers=dropped)
     _emit(runtime, agent="writer", event="started")
-    draft = _impl(runtime, "run_writer")(
+    result = _impl(runtime, "run_writer")(
         _topic(runtime), store, runtime.state.get("analysis"), instructions,
         previous_draft=runtime.state.get("draft", ""), critique=runtime.state.get("critique"),
     )
+    draft, verification = (result, None) if isinstance(result, str) else result
     check = P.check_citations(draft, store)
     text = (f"Draft written: {len(draft.split())} words, cites {len(check['cited'])} papers. "
             + (f"The reviewer excluded {len(dropped)} papers. " if dropped else "")
+            + _verification_note(verification)
             + f"Unknown refs: {check['unknown_refs'] or 'none'}. Call critique_review next.")
-    return _reply(runtime, text, draft=draft, papers=dropped)
+    return _reply(runtime, text, draft=draft, papers=dropped, verification=verification)
+
+
+def _verification_note(verification: dict[str, Any] | None) -> str:
+    if not verification:
+        return ""
+    c = verification["counts"]
+    return (f"Claim check: {c['supported']} supported, {c['revised']} rewritten from the papers, "
+            f"{c['partly'] + c['not_supported']} still not fully supported, "
+            f"{verification.get('deleted', 0)} removed. ")
 
 
 @tool

@@ -1,4 +1,4 @@
-import type { ChatMessage, Paper, ResearchState, SavedThread, Mode } from "../types";
+import type { ChatMessage, Paper, ResearchState, SavedThread, Mode, SentenceStatus, Verification } from "../types";
 
 export const API_URL: string =
   import.meta.env.VITE_LANGGRAPH_API_URL ?? `${window.location.origin}/api`;
@@ -49,7 +49,36 @@ export function reviewMarkdown(state: ResearchState): string {
     .map((r) => byRef.get(r))
     .filter((p): p is Paper => Boolean(p))
     .map((p) => `- **[${p.ref}]** ${authorLine(p, 6)} (${p.year ?? "n.d."}). *${p.title}*. ${p.venue ?? p.source}. ${paperLink(p) ?? ""}`.trim());
-  return `${(state.draft ?? "").trim()}\n\n## References\n\n${refs.join("\n")}\n`;
+  return `${(state.draft ?? "").trim()}\n\n## References\n\n${refs.join("\n")}\n${sourceCheckMarkdown(state)}`;
+}
+
+export const STATUS_TEXT: Record<SentenceStatus, string> = {
+  supported: "Backed by its sources",
+  revised: "Rewritten to match its sources",
+  partly: "Partly backed",
+  not_supported: "Not backed by its sources",
+  unchecked: "Not checked",
+};
+
+/** Plain-language summary of the claim check, or null when it didn't run. */
+export function sourceCheckSummary(v: Verification | null | undefined): string | null {
+  if (!v || !v.sentences.length) return null;
+  const c = v.counts;
+  const total = v.sentences.length;
+  const toCheck = c.partly + c.not_supported + c.unchecked;
+  const parts = [`${c.supported} of ${total} cited sentences are backed by their sources`];
+  if (c.revised) parts.push(`${c.revised} ${c.revised === 1 ? "was" : "were"} rewritten to match the sources`);
+  if (v.deleted) parts.push(`${v.deleted} unsupported ${v.deleted === 1 ? "sentence was" : "sentences were"} removed`);
+  return `${parts.join("; ")}. ${toCheck ? `Check the ${toCheck} marked below before relying on them.` : "Nothing is marked for checking."}`;
+}
+
+function sourceCheckMarkdown(state: ResearchState): string {
+  const v = state.verification;
+  const summary = sourceCheckSummary(v);
+  if (!v || !summary) return "";
+  const flagged = v.sentences.filter((s) => s.status === "partly" || s.status === "not_supported" || s.status === "unchecked");
+  const lines = flagged.map((s) => `- *${STATUS_TEXT[s.status]}* (${s.refs.join(", ")}): ${s.text}${s.reason ? ` (${s.reason})` : ""}`);
+  return `\n## Source check\n\nEach cited sentence was checked against the title and abstract of the papers it cites. ${summary}\n${lines.length ? `\n${lines.join("\n")}\n` : ""}`;
 }
 
 // ── Saved threads (browser storage) ─────────────────────────────────────

@@ -82,6 +82,25 @@ export interface ResearchState {
   analysis?: Analysis;
   draft?: string;
   critique?: Critique;
+  verification?: Verification | null;
+}
+
+// The claim check's result for each cited sentence (research_agent/grounding.py).
+export type SentenceStatus = "supported" | "revised" | "partly" | "not_supported" | "unchecked";
+
+export interface CheckedSentence {
+  text: string;
+  refs: string[];
+  status: SentenceStatus;
+  reason: string;
+  original?: string;
+}
+
+export interface Verification {
+  sentences: CheckedSentence[];
+  counts: Record<SentenceStatus, number>;
+  deleted?: number;
+  demo?: boolean;
 }
 
 // Human-in-the-loop interrupt raised before write_review.

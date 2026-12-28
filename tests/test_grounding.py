@@ -118,3 +118,26 @@ def test_check_claims_batches_large_lists(monkeypatch):
     grader = FakeModel(G.ClaimVerdicts(verdicts=[G.ClaimVerdict(id=i, verdict="supported", reason="ok") for i in range(1, 5)]))
     verdicts = G.check_claims(claims, G.papers_by_ref(STORE), grader)
     assert len(grader.calls) == 2 and sorted(verdicts) == [1, 2, 3, 4]
+
+
+def test_sentence_statuses_cover_every_outcome():
+    claims = G.extract_claims(DRAFT)            # 1 Chu, 2 reaches, 3 Peng, 4 table row
+    verdicts = {1: G.ClaimVerdict(id=1, verdict="supported", reason="title"),
+                3: G.ClaimVerdict(id=3, verdict="partly", reason="no 8-bit"),
+                4: G.ClaimVerdict(id=4, verdict="not_supported", reason="no 400")}
+    flagged = {3: "no 8-bit", 4: "no 400", 2: "numbers"}
+    fixes = {3: "Peng et al. studied quantization [P2].", 2: ""}   # 3 rewritten, 2 deleted, 4 left
+    final = G.apply_fixes(DRAFT, {c.id: c for c in claims}, fixes)
+    out = G.sentence_statuses(final, claims, verdicts, flagged, fixes)
+    assert [s["status"] for s in out] == ["supported", "revised", "not_supported"]
+    assert out[1]["text"] == "Peng et al. studied quantization [P2]." and "8-bit" in out[1]["original"]
+    assert G.status_counts(out) == {"supported": 1, "revised": 1, "partly": 0, "not_supported": 1, "unchecked": 0}
+
+
+def test_fix_unsupported_reports_sentences():
+    grader = FakeModel(G.ClaimVerdicts(verdicts=[G.ClaimVerdict(id=i, verdict="supported", reason="ok") for i in (1, 2)]))
+    fixer = FakeModel(G.SentenceFixes(fixes=[]))
+    fixed, report = G.fix_unsupported(DRAFT, STORE, grader=grader, fixer=fixer)
+    statuses = [s["status"] for s in report["sentences"]]
+    # 3 has 250 (not in P2) and no verdict -> partly; 4 has 400 -> partly
+    assert statuses == ["supported", "supported", "partly", "partly"]
