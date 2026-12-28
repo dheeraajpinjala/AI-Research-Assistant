@@ -167,3 +167,47 @@ def test_search_subagent_collects_and_ranks(monkeypatch):
     assert found[0].title == "Protein folding with transformers"
     assert "arXiv failed" in summary
     assert used == ["arxiv", "openalex"]
+
+
+SELF_WRITTEN = "# My review\n\n## Background\n\n" + "AlphaFold changed everything. " * 120
+
+
+def test_lead_writing_review_itself_is_sent_back_to_writer(stubs):
+    agent = build([
+        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1)]),
+        AIMessage(SELF_WRITTEN),                                                    # the lead improvises
+        AIMessage("", tool_calls=[call("write_review", {"instructions": "use what we have"}, 2)]),
+        AIMessage("", tool_calls=[call("critique_review", {}, 3)]),
+        AIMessage("Done."),
+    ])
+    config = {"configurable": {"thread_id": "t-guard"}}
+    agent.invoke(lead.initial_input("topic"), config)
+    snap = agent.get_state(config)
+    assert snap.interrupts and snap.interrupts[0].value["action_requests"][0]["name"] == "write_review"
+    texts = [m.text for m in snap.values["messages"]]
+    assert not any("AlphaFold changed everything" in t for t in texts), "improvised review is discarded"
+    nudges = [m for m in snap.values["messages"] if m.type == "human" and m.name == "review_guard"]
+    assert len(nudges) == 1 and "write_review" in nudges[0].text
+
+    final = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config)
+    assert final["draft"] == "Review citing [P1] and [P2]."
+    assert final["messages"][-1].text == "Done."
+
+
+def test_lead_writing_review_twice_stops_cleanly(stubs):
+    agent = build([
+        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1)]),
+        AIMessage(SELF_WRITTEN),
+        AIMessage(SELF_WRITTEN),                                                    # ignores the nudge
+    ])
+    final = agent.invoke(lead.initial_input("topic"), {"configurable": {"thread_id": "t-guard2"}})
+    assert "draft" not in final
+    assert final["messages"][-1].text == lead.REVIEW_GUARD_STOP
+    assert not any("AlphaFold changed everything" in m.text for m in final["messages"])
+
+
+def test_short_closing_message_is_not_mistaken_for_a_review():
+    assert not lead.looks_like_review(AIMessage("Done: the review covers 3 themes; accepted at 4.2."))
+    assert lead.looks_like_review(AIMessage(SELF_WRITTEN))
+    cut = AIMessage("**Literature Review**\n\n" + "word " * 100, response_metadata={"finish_reason": "length"})
+    assert lead.looks_like_review(cut)

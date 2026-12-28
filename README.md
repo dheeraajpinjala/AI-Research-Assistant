@@ -36,6 +36,7 @@ Unlike v1, the order is not hard-coded: the lead decides when to research more, 
 | `HumanInTheLoopMiddleware` | Pauses before `write_review` so you can approve, edit or reject the paper set |
 | `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware` | Hard caps on lead turns, research calls and rewrites (cost and loop guard) |
 | `ToolRetryMiddleware` | Retries a failed research call once |
+| `LeadWritesReviewGuard` (custom) | If the lead ends with review text of its own instead of calling `write_review`, discards it and sends the lead back once; a second time, the run stops with a clear message |
 | `AnthropicPromptCachingMiddleware` | Caches the stable prompt prefix |
 
 **Where each library is used**

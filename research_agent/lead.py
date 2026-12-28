@@ -9,6 +9,8 @@ order is hard-coded. Guard rails come from middleware:
                                 approve, edit or reject the paper set
 - ModelCallLimit/ToolCallLimit  hard caps on cost and loops
 - ToolRetryMiddleware           retries flaky research calls once
+- LeadWritesReviewGuard         sends the lead back to `write_review` if it
+                                starts writing the review itself
 - AnthropicPromptCachingMiddleware  caches the stable prompt prefix
 
 `create_agent` compiles to a LangGraph graph, so checkpointing, interrupts and
@@ -22,6 +24,7 @@ from typing import Annotated, Any, NotRequired
 
 from langchain.agents import AgentState, create_agent
 from langchain.agents.middleware import (
+    AgentMiddleware,
     ClearToolUsesEdit,
     ContextEditingMiddleware,
     HumanInTheLoopMiddleware,
@@ -29,8 +32,9 @@ from langchain.agents.middleware import (
     TodoListMiddleware,
     ToolCallLimitMiddleware,
     ToolRetryMiddleware,
+    hook_config,
 )
-from langchain.messages import ToolMessage
+from langchain.messages import AIMessage, HumanMessage, ToolMessage
 from langchain.tools import ToolRuntime, tool
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langgraph.types import Command
@@ -45,6 +49,7 @@ class ResearchState(AgentState):
     analysis: NotRequired[dict[str, Any]]
     draft: NotRequired[str]
     critique: NotRequired[dict[str, Any]]
+    review_guard_nudges: NotRequired[int]
 
 
 def _topic(runtime: ToolRuntime) -> str:
@@ -199,9 +204,72 @@ A good run usually looks like this, but adapt it to the topic:
    issues as instructions. If it is "research_more", research the missing topics, then
    analyse and write again. Stop once the verdict is "accept" or you have revised twice.
 
+Only `write_review` writes the review: never write review text, sections or findings
+yourself, and never add facts from your own knowledge. If searches keep returning
+few relevant papers, stop after two more attempts and call `write_review` with the
+papers you have, asking the writer to say which sub-topics have thin coverage.
+
 Finish with a short message for the user: what the review covers, the final scores,
 and any limitations (e.g. thin coverage of a sub-topic). The review itself is saved
 from state, so do not repeat it."""
+
+
+# ── Guard: the lead must not write the review itself ─────────────────────
+
+REVIEW_GUARD_NUDGE = """[Automatic check] Your last reply was review text, but the
+review must come from `write_review`, which writes only from the paper list and checks
+every citation. That reply was discarded. Call `write_review` now with the papers you
+have, and ask the writer to note which sub-topics have thin coverage."""
+
+REVIEW_GUARD_NO_PAPERS = """[Automatic check] Your last reply was review text, but there
+are no papers to ground it, and the review must come from `write_review`. That reply
+was discarded. Call `research` with broader sub-questions, or finish with a short
+message saying that too few papers were found."""
+
+REVIEW_GUARD_STOP = ("Stopped without a review: the lead tried to write the review itself instead "
+                     "of using the paper list, so the text was discarded. Try a broader topic.")
+
+MAX_REVIEW_GUARD_NUDGES = 1
+
+
+def looks_like_review(message: AIMessage) -> bool:
+    """A final reply that is really a review: long, sectioned, or cut off at the
+    output limit. The lead's normal closing message is a short summary."""
+    text = message.text or ""
+    headings = sum(1 for line in text.splitlines()
+                   if line.lstrip().startswith("#") or (line.strip().startswith("**") and line.strip().endswith("**")))
+    cut_off = (message.response_metadata or {}).get("finish_reason") in ("length", "max_tokens")
+    return len(text.split()) > 250 or headings >= 2 or (cut_off and len(text.split()) > 80)
+
+
+class LeadWritesReviewGuard(AgentMiddleware):
+    """When the lead ends with review text of its own instead of calling
+    `write_review`, that text skips the writer, the claim check and the critic,
+    and is lost anyway (only the `draft` in state is saved). Discard it and send
+    the lead back once with an instruction; if it does it again, end with a clear
+    message instead of an ungrounded review."""
+
+    state_schema = ResearchState
+
+    @hook_config(can_jump_to=["model"])
+    def after_model(self, state: ResearchState, runtime: Any) -> dict[str, Any] | None:
+        last = state["messages"][-1] if state.get("messages") else None
+        if not isinstance(last, AIMessage) or last.tool_calls or state.get("draft"):
+            return None
+        if not looks_like_review(last):
+            return None
+        nudges = state.get("review_guard_nudges", 0)
+        if nudges >= MAX_REVIEW_GUARD_NUDGES:
+            return {"messages": [AIMessage(REVIEW_GUARD_STOP, id=last.id)]}
+        has_papers = bool(P.active_papers(state.get("papers") or {}))
+        return {
+            "messages": [
+                AIMessage("(Review text discarded: the review must come from write_review.)", id=last.id),
+                HumanMessage(REVIEW_GUARD_NUDGE if has_papers else REVIEW_GUARD_NO_PAPERS, name="review_guard"),
+            ],
+            "review_guard_nudges": nudges + 1,
+            "jump_to": "model",
+        }
 
 
 def _needs_approval(request: Any) -> bool:
@@ -252,6 +320,7 @@ def build_agent(checkpointer: Any = None, settings: Settings | None = None, mode
             ToolCallLimitMiddleware(tool_name="research", run_limit=s.max_research_calls),
             ToolCallLimitMiddleware(tool_name="write_review", run_limit=s.max_write_calls),
             ToolRetryMiddleware(tools=["research"], max_retries=1),
+            LeadWritesReviewGuard(),
             *_context_middleware(s),
             AnthropicPromptCachingMiddleware(unsupported_model_behavior="ignore"),
         ],
