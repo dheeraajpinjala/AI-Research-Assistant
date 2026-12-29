@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStream } from "@langchain/langgraph-sdk/react";
 import type { AgentEvent, Decision, HITLRequest, Mode, ResearchState, SavedThread } from "./types";
-import { API_URL, ASSISTANT, activePapers, loadThreads, removeThread, saveThread } from "./lib/research";
+import { API_URL, ASSISTANT, activePapers, cleanState, loadThreads, removeThread, saveThread } from "./lib/research";
 import { buildActivity } from "./lib/activity";
 import { buildStages, statusLine } from "./lib/stages";
 import { useReviewStatuses, type ReviewStatus } from "./lib/threadStatus";
@@ -49,7 +49,8 @@ export default function App() {
     onCustomEvent: (data) => setEvents((prev) => [...prev, { ...(data as Omit<AgentEvent, "at">), at: Date.now() }]),
   });
 
-  const state = (stream.values ?? {}) as ResearchState;
+  // Reviews saved before the backend cleaned abstracts can still hold markup such as <jats:p>.
+  const state = useMemo(() => cleanState((stream.values ?? {}) as ResearchState), [stream.values]);
   const hitl = stream.interrupt?.value as HITLRequest | undefined;
   const request = hitl?.action_requests?.[0];
   const busy = stream.isLoading;

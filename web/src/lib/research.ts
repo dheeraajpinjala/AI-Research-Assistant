@@ -35,6 +35,39 @@ export function authorLine(p: Paper, max = 3): string {
   return p.authors.length > max ? `${shown} et al.` : shown;
 }
 
+// XML or HTML tags such as <jats:p>, <i> or </sup>. A lone "<" (as in "< 5%") is left alone.
+const TAG_RE = /<\/?[A-Za-z][\w.:-]*(?:\s[^<>]{0,200})?\/?>/g;
+// An "Abstract" heading inside the markup, e.g. <jats:title>Abstract</jats:title>.
+const LABEL_TAG_RE = /<([\w.:-]*title)>\s*(?:abstract|summary)\s*[:.]?\s*<\/\1>/gi;
+const LEADING_LABEL_RE = /^(?:abstract|summary)\s*[:.]?\s+/i;
+
+function decodeEntities(text: string): string {
+  if (!text.includes("&")) return text;
+  const el = document.createElement("textarea");
+  el.innerHTML = text;
+  return el.value;
+}
+
+/** Strip tags from markdown, keeping its line breaks. */
+export function stripTags(text: string): string {
+  return text.replace(LABEL_TAG_RE, " ").replace(TAG_RE, " ").replace(/[ \t]{2,}/g, " ").replace(/ +([.,;:])/g, "$1");
+}
+
+/** Clean a title or abstract the way papers.clean_text does on the server. */
+export function cleanPaperText(text: string | null | undefined): string | null | undefined {
+  if (!text) return text;
+  return decodeEntities(text.replace(LABEL_TAG_RE, " ").replace(TAG_RE, " ")).split(/\s+/).join(" ").trim().replace(LEADING_LABEL_RE, "") || null;
+}
+
+/** Remove markup left in reviews saved before the server cleaned it. Messages are left as they are. */
+export function cleanState(state: ResearchState): ResearchState {
+  const papers = state.papers && Object.fromEntries(Object.entries(state.papers).map(([k, p]) =>
+    [k, { ...p, title: cleanPaperText(p.title) ?? p.title, abstract: cleanPaperText(p.abstract) ?? null }]));
+  const v = state.verification;
+  const verification = v && { ...v, sentences: v.sentences.map((s) => ({ ...s, text: stripTags(s.text) })) };
+  return { ...state, draft: state.draft && stripTags(state.draft), papers, verification } as ResearchState;
+}
+
 /** Refs cited in a draft, in numeric order (same rule as papers.check_citations). */
 export function citedRefs(draft: string): string[] {
   const refs = new Set<string>();
