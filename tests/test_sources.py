@@ -73,3 +73,25 @@ def test_core_requires_key(monkeypatch):
         pass
     else:
         raise AssertionError("expected SourceUnavailable")
+
+
+def test_openalex_sends_api_key_when_set(monkeypatch):
+    from research_agent import sources
+    seen = {}
+
+    class Resp:
+        def json(self):
+            return {"results": []}
+
+    def fake_get(url, *, params, **kw):
+        seen.update(params)
+        return Resp()
+
+    monkeypatch.setattr(sources, "_get", fake_get)
+    monkeypatch.setenv("OPENALEX_API_KEY", "test-key")
+    sources.search_openalex("graph neural networks", 5)
+    assert seen["api_key"] == "test-key"
+    monkeypatch.delenv("OPENALEX_API_KEY")
+    seen.clear()
+    sources.search_openalex("graph neural networks", 5)
+    assert "api_key" not in seen

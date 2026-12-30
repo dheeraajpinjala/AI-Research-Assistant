@@ -30,6 +30,7 @@ from research_agent.subagents import LiteratureAnalysis, Theme, _emit_source
 
 DEMO_NOTE = "Demo mode: no language model was called."
 DEMO_SOURCES = ("openalex", "arxiv", "crossref")
+DEMO_PAPERS_PER_QUESTION = 8
 
 
 # ── Scripted lead ─────────────────────────────────────────────────────────
@@ -119,7 +120,9 @@ def run_search(sub_question: str) -> tuple[list[P.Paper], str, list[str]]:
         if batch:
             used.append(name)
             found.extend(batch)
-    top = P.rank(sub_question, P.dedupe(found), keep=s.papers_per_question, min_year=s.min_year)
+    # Demo calls no model, so a longer list costs nothing (live Groq runs keep fewer to save tokens).
+    keep = max(s.papers_per_question, DEMO_PAPERS_PER_QUESTION)
+    top = P.rank(sub_question, P.dedupe(found), keep=keep, min_year=s.min_year)
     return top, f"Searched {', '.join(DEMO_SOURCES)} directly. {DEMO_NOTE}", used
 
 

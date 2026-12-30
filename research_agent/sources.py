@@ -7,6 +7,8 @@ share one retrying GET helper, so there are no fixed sleeps anywhere.
 Optional keys (read from the environment, never from graph state):
 - S2_API_KEY       Semantic Scholar: higher rate limits
 - CORE_API_KEY     CORE: required, otherwise CORE is skipped
+- OPENALEX_API_KEY OpenAlex key (free at openalex.org/settings/api); required since
+                   Feb 2026 beyond a tiny shared daily budget per IP address
 - OPENALEX_MAILTO  OpenAlex "polite pool" contact address
 - NCBI_API_KEY     PubMed: higher rate limits
 """
@@ -158,6 +160,8 @@ def parse_openalex(data: dict[str, Any]) -> list[Paper]:
 
 def search_openalex(query: str, limit: int = 20) -> list[Paper]:
     params: dict[str, Any] = {"search": query, "per_page": limit}
+    if os.getenv("OPENALEX_API_KEY"):
+        params["api_key"] = os.environ["OPENALEX_API_KEY"]
     if os.getenv("OPENALEX_MAILTO"):
         params["mailto"] = os.environ["OPENALEX_MAILTO"]
     resp = _get("https://api.openalex.org/works", params=params)

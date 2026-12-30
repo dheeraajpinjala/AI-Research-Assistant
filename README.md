@@ -152,7 +152,7 @@ A showcase setup: the agent server on **Render**'s free plan and the UI on **Ver
 - **A sample review ships inside the UI** (`web/src/samples/`), so visitors can read real output at once, even while the server wakes.
 - **The hosted site opens in Demo mode**, which calls no model and is unlimited. Live reviews are capped at `LIVE_REVIEWS_PER_DAY` (5) so the Groq free quota lasts; after that, new Live reviews get a notice. The count resets at midnight UTC and when the server restarts.
 
-**1. Agent server (Render).** Sign in to [Render](https://render.com) with GitHub, choose **New > Blueprint**, and pick this repository. Render reads `render.yaml`, builds the `Dockerfile`, and asks for `GROQ_API_KEY` and `LANGSMITH_API_KEY` (leave the second empty and set `LANGSMITH_TRACING` to `false` if you don't use LangSmith). The service URL looks like `https://research-assistant-xxxx.onrender.com`.
+**1. Agent server (Render).** Sign in to [Render](https://render.com) with GitHub, choose **New > Blueprint**, and pick this repository. Render reads `render.yaml`, builds the `Dockerfile`, and asks for `GROQ_API_KEY`, `OPENALEX_API_KEY` (free, see Databases; without it OpenAlex finds nothing on Render) and `LANGSMITH_API_KEY` (leave the second empty and set `LANGSMITH_TRACING` to `false` if you don't use LangSmith). The service URL looks like `https://research-assistant-xxxx.onrender.com`.
 
 **2. UI (Vercel).** Sign in to [Vercel](https://vercel.com) with GitHub, import this repository with **Root Directory** set to `web`, and add the environment variable `VITE_LANGGRAPH_API_URL` = the Render URL. Or from a terminal:
 
@@ -255,3 +255,5 @@ Offline: database parsers on sample payloads, deduplication, ranking, the paper-
 ## Databases
 
 Semantic Scholar · arXiv · OpenAlex · Crossref · PubMed · CORE (needs a free key). The search subagent picks the databases that fit each sub-question.
+
+OpenAlex needs a free API key (`OPENALEX_API_KEY`, from openalex.org/settings/api) since February 2026. Without one, each IP address gets a tiny daily budget: enough on a home connection, but on a shared host such as Render it is usually used up, and OpenAlex returns nothing.
