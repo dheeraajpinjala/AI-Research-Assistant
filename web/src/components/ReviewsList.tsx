@@ -13,7 +13,7 @@ interface Props {
 /** Left column: every review you've started, with a plain status. */
 export function ReviewsList({ threads, statuses, activeId, busy, onOpen, onForget }: Props) {
   return (
-    <aside className="reviews" aria-label="Your reviews">
+    <nav className="reviews" aria-label="Your reviews">
       <h2>Your reviews</h2>
       {threads.length === 0 ? (
         <p className="muted small">Reviews you start will be listed here.</p>
@@ -40,6 +40,6 @@ export function ReviewsList({ threads, statuses, activeId, busy, onOpen, onForge
           })}
         </ul>
       )}
-    </aside>
+    </nav>
   );
 }

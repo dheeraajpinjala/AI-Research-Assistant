@@ -129,19 +129,56 @@ npm --prefix web install && npm --prefix web run dev
 
 Then open http://localhost:5180. The page always shows one of four screens:
 
-1. **Start:** type a topic and press Start review.
+1. **Start:** a centred box, like a chat app's: type a topic (or pick one of the example cards) and press the arrow.
 2. **Working:** "Step N of 4" (finding papers, analysing, writing, checking) and how many papers have been found. The review appears on this page when it's ready. "What the agents are doing" opens the step-by-step log.
 3. **Needs your approval:** once per review, before the first draft. Untick papers that don't belong, optionally say what to focus on, then write the review, or ask for more papers. Revisions after the critique don't ask again.
 4. **Your literature review:** the review with linked citations and references, and a Download button. Above the review, **Source check** says how many cited sentences are backed by their papers, which were rewritten to match them, and lists the ones to check before relying on them, with the reason for each. The same list is added to the downloaded file. "How this review was made" holds the critic's scores and notes, every paper found and the agents' steps.
 
-The left column, "Your reviews", lists every review with its status (Ready, Working…, Needs your approval, Stopped), read from the agent server, so it stays right after a reload. Reviews are checkpointed and can be reopened at any time.
+The sidebar, "Your reviews", lists every review with its status (Ready, Working…, Needs your approval, Stopped), read from the agent server, so it stays right after a reload. Reviews are checkpointed and can be reopened at any time; the browser also keeps a copy of each finished review, which is shown if a hosted server has restarted and lost it.
 
-Settings (top right) picks how reviews are written:
+The menu inside the box picks how the review is written:
 
 - **Live**: the real agents (`research_lead` graph), on whichever provider is configured (see Setup).
 - **Demo**: `research_lead_demo` runs real database searches but uses a scripted lead and template text, so no language model is called. Use it to try the interface for free.
 
 The dev server proxies `/api` to the agent server. To point it somewhere else, set `LANGGRAPH_DEV_URL` (proxy target) or `VITE_LANGGRAPH_API_URL` (see `web/.env.example`).
+
+## Deploy (free)
+
+The agent server runs on **Google Cloud Run** and the UI on **Vercel**. Both fit their free tiers: Cloud Run's monthly allowance (about 2M requests and 180k vCPU-seconds) is far more than Groq's free quota of a few reviews a day can use, and Vercel's Hobby plan hosts the static UI.
+
+The server runs `langgraph dev` in a container, on one instance, with reviews kept in that instance's memory. They are lost when Cloud Run stops the idle container, so the UI keeps a copy of every finished review in the browser and shows it when the server no longer has it. Reviews still in progress are lost if the container stops.
+
+**1. Agent server (Cloud Run).** Install the [gcloud CLI](https://cloud.google.com/sdk/docs/install), sign in, and create a project with a billing account attached (needed even for the free tier; set a budget alert in the Billing console). Then:
+
+```bash
+gcloud auth login
+gcloud config set project YOUR_PROJECT_ID
+deploy/cloudrun.sh secrets
+deploy/cloudrun.sh deploy
+```
+
+`secrets` enables the APIs and asks for `GROQ_API_KEY` (required), `LANGSMITH_API_KEY` and `S2_API_KEY` (optional) at a hidden prompt, storing them in Secret Manager. `deploy` builds the `Dockerfile` with Cloud Build and prints the server's URL. Traces go to the `production` environment of the `research-assistant` agent in LangSmith.
+
+**2. UI (Vercel).** Import the GitHub repository in Vercel with **Root Directory** set to `web`, and add the environment variable `VITE_LANGGRAPH_API_URL` = the Cloud Run URL. Or from a terminal:
+
+```bash
+cd web && vercel --prod --build-env VITE_LANGGRAPH_API_URL=https://YOUR-SERVICE-URL
+```
+
+**3. Lock the server to the UI.** Redeploy with the Vercel address so other sites can't call the server from a browser:
+
+```bash
+deploy/cloudrun.sh deploy https://YOUR-APP.vercel.app
+```
+
+To test the container locally first:
+
+```bash
+docker build -t research-assistant . && docker run -p 8080:8080 --env-file .env research-assistant
+```
+
+`deploy/constraints.txt` pins the package versions the app was tested with. After upgrading packages, regenerate it with `.venv/bin/python deploy/freeze.py` before deploying.
 
 ## Evaluation
 
@@ -203,6 +240,9 @@ Offline: database parsers on sample payloads, deduplication, ranking, the paper-
 ```
 ├── main.py                    # CLI entry point
 ├── langgraph.json             # LangGraph Studio / `langgraph dev`
+├── langgraph.deploy.json      # the same graphs, for the container (no .env)
+├── Dockerfile                 # agent server image for Cloud Run
+├── deploy/                    # cloudrun.sh, pinned package versions
 ├── research_agent/
 │   ├── lead.py                # Research Lead: tools, middleware, state
 │   ├── subagents.py           # search agent, analyst, writer, critic

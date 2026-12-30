@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ActionRequest, Decision, Mode, Paper, ResearchState, Todo } from "../types";
 import type { ActivityItem } from "../lib/activity";
 import type { Stage } from "../lib/stages";
@@ -7,17 +7,25 @@ import { activePapers, authorLine, citedRefs, paperLink } from "../lib/research"
 import { ActivityFeed, PlanList } from "./ActivityFeed";
 import { AllPapers, ReviewBody, Scores, VERDICT, downloadReview } from "./ReviewView";
 
-const EXAMPLES = [
-  "Graph neural networks for traffic forecasting",
-  "Retrieval-augmented generation for reducing LLM hallucination",
-  "Microplastics exposure and human health outcomes",
+const EXAMPLES: { field: string; topic: string; icon: string }[] = [
+  { field: "Machine learning", topic: "Graph neural networks for traffic forecasting", icon: "M5 17l4-6 4 3 6-8M5 21h14" },
+  { field: "Language models", topic: "Retrieval-augmented generation for reducing LLM hallucination", icon: "M5 5h14v10H9l-4 4z" },
+  { field: "Public health", topic: "Microplastics exposure and human health outcomes", icon: "M3 12h4l2-5 4 10 2-5h6" },
 ];
+
+const MODE_NOTE: Record<Mode, string> = {
+  live: "Takes about 5–7 minutes. You'll approve the papers before the review is written.",
+  demo: "Demo: real database searches, but no AI model writes the text. Free and quick.",
+};
 
 // ── 1. Start ────────────────────────────────────────────────────────────
 
-export function StartScreen({ mode, offline, onStart }: { mode: Mode; offline: boolean; onStart: (topic: string) => void }) {
+type StartProps = { mode: Mode; offline: boolean; onModeChange: (m: Mode) => void; onStart: (topic: string) => void };
+
+export function StartScreen({ mode, offline, onModeChange, onStart }: StartProps) {
   const [topic, setTopic] = useState("");
   const [error, setError] = useState("");
+  const box = useRef<HTMLTextAreaElement>(null);
   const submit = () => {
     const t = topic.trim();
     if (!t) {
@@ -26,28 +34,56 @@ export function StartScreen({ mode, offline, onStart }: { mode: Mode; offline: b
     }
     onStart(t);
   };
+  // The box grows with the text, up to about six lines.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+  }, [topic]);
 
   return (
-    <section className="screen start">
-      <h1 id="start-heading">What should the review be about?</h1>
-      <p className="muted lead-text">Describe a research topic. A team of AI agents searches academic databases, reads the papers and writes a literature review with real citations.</p>
-      <form className="start-form" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+    <section className="screen start" aria-labelledby="start-heading">
+      <div className="hero">
+        <span className="hero-mark" aria-hidden>
+          <svg viewBox="0 0 32 32"><path d="M9 22l5-12 4 8 2-4 3 8" /></svg>
+        </span>
+        <h1 id="start-heading">What would you like to research?</h1>
+        <p className="hero-sub">AI agents search six academic databases, read the papers and write a literature review with real, checked citations.</p>
+      </div>
+
+      <form className="composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <label htmlFor="topic" className="sr-only">Research topic</label>
-        <textarea id="topic" rows={3} value={topic} autoFocus aria-describedby="topic-error"
-          placeholder="e.g. Graph neural networks for traffic forecasting"
+        <textarea id="topic" ref={box} rows={2} value={topic} autoFocus aria-describedby="topic-error topic-note"
+          placeholder="Describe a research topic…"
           onChange={(e) => { setTopic(e.target.value); setError(""); }}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }} />
-        <p id="topic-error" className="field-error" aria-live="polite">{error}</p>
-        <button type="submit" className="btn primary big" disabled={offline}>Start review</button>
+        <div className="composer-bar">
+          <label className="mode-pick">
+            <span className="sr-only">How the review is written</span>
+            <select value={mode} onChange={(e) => onModeChange(e.target.value as Mode)}>
+              <option value="live">Live agents</option>
+              <option value="demo">Demo (no AI model)</option>
+            </select>
+          </label>
+          <button type="submit" className="send" aria-label="Start review" title="Start review" disabled={offline || !topic.trim()}>
+            <svg viewBox="0 0 24 24" aria-hidden><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+          </button>
+        </div>
       </form>
-      <p className="muted small">
-        Takes about 5–7 minutes. You'll check the papers once before the review is written.
-        {mode === "demo" && " Demo mode: real searches, but no language model writes the text."}
-      </p>
-      <div className="examples">
-        <span className="muted small">Try an example:</span>
+      <p id="topic-error" className="field-error" aria-live="polite">{error}</p>
+      <p id="topic-note" className="composer-note">{MODE_NOTE[mode]}</p>
+
+      <div className="suggestions" role="group" aria-label="Example topics">
         {EXAMPLES.map((ex) => (
-          <button key={ex} type="button" className="chip" onClick={() => { setTopic(ex); setError(""); }}>{ex}</button>
+          <button key={ex.topic} type="button" className="suggestion"
+            onClick={() => { setTopic(ex.topic); setError(""); box.current?.focus(); }}>
+            <span className="suggestion-field">
+              <svg viewBox="0 0 24 24" aria-hidden><path d={ex.icon} /></svg>
+              {ex.field}
+            </span>
+            <span className="suggestion-topic">{ex.topic}</span>
+          </button>
         ))}
       </div>
     </section>

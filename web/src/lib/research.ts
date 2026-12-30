@@ -3,6 +3,9 @@ import type { ChatMessage, Paper, ResearchState, SavedThread, Mode, SentenceStat
 export const API_URL: string =
   import.meta.env.VITE_LANGGRAPH_API_URL ?? `${window.location.origin}/api`;
 
+/** True when the UI is built to talk to a deployed agent server, not `langgraph dev`. */
+export const IS_HOSTED = Boolean(import.meta.env.VITE_LANGGRAPH_API_URL);
+
 export const ASSISTANT: Record<Mode, string> = {
   live: "research_lead",
   demo: "research_lead_demo",
@@ -127,8 +130,9 @@ export function loadThreads(): SavedThread[] {
 }
 
 export function saveThread(t: SavedThread): SavedThread[] {
-  const rest = loadThreads().filter((x) => x.id !== t.id);
-  const next = [t, ...rest].slice(0, 30);
+  const all = [t, ...loadThreads().filter((x) => x.id !== t.id)];
+  const next = all.slice(0, 30);
+  all.slice(30).forEach((x) => localStorage.removeItem(COPY_KEY + x.id));
   localStorage.setItem(KEY, JSON.stringify(next));
   return next;
 }
@@ -136,5 +140,49 @@ export function saveThread(t: SavedThread): SavedThread[] {
 export function removeThread(id: string): SavedThread[] {
   const next = loadThreads().filter((x) => x.id !== id);
   localStorage.setItem(KEY, JSON.stringify(next));
+  localStorage.removeItem(COPY_KEY + id);
   return next;
+}
+
+// ── Saved copies of finished reviews ────────────────────────────────────
+// A hosted agent server may keep reviews only in memory and lose them when it
+// restarts, so the browser keeps its own copy of each finished review.
+
+const COPY_KEY = "research-assistant.review.";
+
+export function saveReviewCopy(id: string, state: ResearchState): void {
+  const copy: ResearchState = {
+    messages: [],
+    topic: state.topic,
+    papers: Object.fromEntries(activePapers(state).map((p) => [p.ref, p])),
+    analysis: state.analysis,
+    draft: state.draft,
+    critique: state.critique,
+    verification: state.verification,
+  };
+  const text = JSON.stringify(copy);
+  // When storage is full, drop the oldest copies until this one fits.
+  for (;;) {
+    try {
+      localStorage.setItem(COPY_KEY + id, text);
+      return;
+    } catch {
+      const oldest = loadThreads().reverse().find((t) => t.id !== id && localStorage.getItem(COPY_KEY + t.id));
+      if (!oldest) return;
+      localStorage.removeItem(COPY_KEY + oldest.id);
+    }
+  }
+}
+
+export function loadReviewCopy(id: string): ResearchState | null {
+  try {
+    const text = localStorage.getItem(COPY_KEY + id);
+    return text ? (JSON.parse(text) as ResearchState) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function hasReviewCopy(id: string): boolean {
+  return localStorage.getItem(COPY_KEY + id) !== null;
 }

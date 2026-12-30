@@ -1,0 +1,8 @@
+# Only the agent package and its config go into the image.
+*
+!research_agent/
+!pyproject.toml
+!README.md
+!langgraph.deploy.json
+!deploy/constraints.txt
+**/__pycache__

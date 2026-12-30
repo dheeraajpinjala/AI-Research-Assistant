@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStream } from "@langchain/langgraph-sdk/react";
 import type { AgentEvent, Decision, HITLRequest, Mode, ResearchState, SavedThread } from "./types";
-import { API_URL, ASSISTANT, activePapers, cleanState, loadThreads, removeThread, saveThread } from "./lib/research";
+import {
+  API_URL, ASSISTANT, IS_HOSTED, activePapers, cleanState, hasReviewCopy, loadReviewCopy, loadThreads, removeThread,
+  saveReviewCopy, saveThread,
+} from "./lib/research";
 import { buildActivity } from "./lib/activity";
 import { buildStages, statusLine } from "./lib/stages";
 import { useReviewStatuses, type ReviewStatus } from "./lib/threadStatus";
@@ -61,11 +64,18 @@ export default function App() {
   const errorText = stream.error ? describeError(stream.error, mode) : null;
   const saved = threads.find((t) => t.id === threadId);
   const topic = state.topic || saved?.topic || pendingTopic.current || "";
+  // The browser's copy of a finished review, for when the agent server no longer has it.
+  const copy = useMemo(
+    () => (threadId && !busy && !state.draft ? loadReviewCopy(threadId) : null),
+    [threadId, busy, state.draft],
+  );
+  const showCopy = Boolean(copy && errorText && !request);
 
   // Exactly one screen at a time.
   const view: View = !threadId && !busy ? "start"
     : request && !busy ? "approval"
     : busy ? "working"
+    : showCopy ? "review"
     : errorText ? (state.draft ? "review" : "stopped")
     : !state.topic ? "loading"
     : state.draft ? "review"
@@ -79,7 +89,14 @@ export default function App() {
   const statuses = useReviewStatuses(threads, `${threadId}:${view}:${stopTick}`);
   const liveStatus: ReviewStatus | undefined = !threadId ? undefined
     : view === "working" ? "working" : view === "approval" ? "approval" : view === "review" ? "ready" : view === "stopped" ? "stopped" : undefined;
-  const shownStatuses = liveStatus && threadId ? { ...statuses, [threadId]: liveStatus } : statuses;
+  const shownStatuses: Record<string, ReviewStatus> = Object.fromEntries(
+    Object.entries(statuses).map(([id, s]) => [id, s === "missing" && hasReviewCopy(id) ? "ready" : s]),
+  );
+  if (liveStatus && threadId) shownStatuses[threadId] = liveStatus;
+
+  useEffect(() => {
+    if (threadId && view === "review" && state.draft && !busy) saveReviewCopy(threadId, state);
+  }, [threadId, view, state, busy]);
 
   const start = (newTopic: string) => {
     setEvents([]);
@@ -115,36 +132,54 @@ export default function App() {
     setEvents([]);
   };
 
-  return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <span className="logo" aria-hidden>
-            <svg viewBox="0 0 32 32"><path d="M9 22l5-12 4 8 2-4 3 8" /></svg>
-          </span>
-          <strong>Research Assistant</strong>
-        </div>
-        <div className="topbar-right">
-          {backend === "down" && <span className="conn down">Agent server offline</span>}
-          <button className="btn primary small" onClick={newReview} disabled={busy || view === "start"}>
-            New review
-          </button>
-          <Settings mode={mode} disabled={busy} onChange={(m) => { setMode(m); newReview(); }} />
-        </div>
-      </header>
+  const [navOpen, setNavOpen] = useState(false);
+  const closeNav = () => setNavOpen(false);
 
-      <div className="layout">
+  return (
+    <div className={`app ${navOpen ? "nav-open" : ""}`}>
+      <aside className="sidebar" aria-label="Reviews">
+        <div className="side-top">
+          <div className="brand">
+            <span className="logo" aria-hidden>
+              <svg viewBox="0 0 32 32"><path d="M9 22l5-12 4 8 2-4 3 8" /></svg>
+            </span>
+            <strong>Research Assistant</strong>
+          </div>
+          <button className="icon-btn nav-close" onClick={closeNav} aria-label="Close menu">
+            <svg viewBox="0 0 24 24" aria-hidden><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+        <button className="new-review" onClick={() => { newReview(); closeNav(); }} disabled={busy || view === "start"}>
+          <svg viewBox="0 0 24 24" aria-hidden><path d="M12 5v14M5 12h14" /></svg>
+          New review
+        </button>
         <ReviewsList threads={threads} statuses={shownStatuses} activeId={threadId} busy={busy}
-          onOpen={openThread} onForget={(id) => { setThreads(removeThread(id)); if (id === threadId) newReview(); }} />
+          onOpen={(t) => { openThread(t); closeNav(); }}
+          onForget={(id) => { setThreads(removeThread(id)); if (id === threadId) newReview(); }} />
+        <p className="side-foot">Semantic Scholar · arXiv · OpenAlex · Crossref · PubMed · CORE</p>
+      </aside>
+      <button className="nav-backdrop" aria-label="Close menu" tabIndex={-1} onClick={closeNav} />
+
+      <div className="main-col">
+        <header className="main-head">
+          <button className="icon-btn nav-open-btn" onClick={() => setNavOpen(true)} aria-label="Open reviews">
+            <svg viewBox="0 0 24 24" aria-hidden><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </button>
+          <span className="head-title">{view === "start" ? <span className="head-brand">Research Assistant</span> : topic}</span>
+          {backend === "down" && <span className="conn down">Agent server offline</span>}
+          {view !== "start" && mode === "demo" && <span className="head-tag">Demo</span>}
+        </header>
 
         <main className="main">
           {backend === "down" && (
             <div className="banner bad">
-              Can't reach the agent server at <code>{API_URL}</code>. Start it with <code>langgraph dev</code> in the project folder.
+              {IS_HOSTED
+                ? <>The agent server isn't answering. Try again in a minute; saved reviews still open from this browser.</>
+                : <>Can't reach the agent server at <code>{API_URL}</code>. Start it with <code>langgraph dev</code> in the project folder.</>}
             </div>
           )}
 
-          {view === "start" && <StartScreen mode={mode} offline={backend === "down"} onStart={start} />}
+          {view === "start" && <StartScreen mode={mode} offline={backend === "down"} onModeChange={setMode} onStart={start} />}
           {view === "loading" && <LoadingScreen />}
           {view === "working" && (
             <WorkingScreen topic={topic} stages={stages} status={status} papersFound={activePapers(state).length}
@@ -154,8 +189,9 @@ export default function App() {
             <ApprovalScreen key={stream.interrupt?.id ?? "hitl"} topic={topic} request={request} papers={activePapers(state)} onDecide={decide} />
           )}
           {view === "review" && (
-            <ReviewScreen state={state} items={activity}
-              note={errorText ? `The last step didn't finish, so this may be an earlier draft. ${errorText}` : undefined} />
+            <ReviewScreen state={showCopy && copy ? copy : state} items={showCopy ? [] : activity}
+              note={showCopy ? "This is the copy saved in your browser. The agent server has restarted since, so the activity log is gone."
+                : errorText ? `The last step didn't finish, so this may be an earlier draft. ${errorText}` : undefined} />
           )}
           {view === "stopped" && (
             <StoppedScreen topic={topic}
@@ -168,38 +204,21 @@ export default function App() {
   );
 }
 
-function Settings({ mode, disabled, onChange }: { mode: Mode; disabled: boolean; onChange: (m: Mode) => void }) {
-  return (
-    <details className="settings">
-      <summary aria-label="Settings">Settings</summary>
-      <div className="settings-panel" role="radiogroup" aria-label="How reviews are written">
-        <p className="settings-title">How reviews are written</p>
-        {([
-          ["live", "Live", "AI agents search, read and write. Uses your API key."],
-          ["demo", "Demo", "Real searches, template text. No model is called, so it's free."],
-        ] as [Mode, string, string][]).map(([m, name, what]) => (
-          <label key={m} className={`settings-option ${mode === m ? "on" : ""}`}>
-            <input type="radio" name="mode" checked={mode === m} disabled={disabled}
-              onChange={() => m !== mode && onChange(m)} />
-            <span><b>{name}</b><span className="muted small">{what}</span></span>
-          </label>
-        ))}
-      </div>
-    </details>
-  );
-}
-
 function describeError(err: unknown, mode: Mode): string {
   const text = err instanceof Error ? err.message : String(err);
   if (/api[_ ]?key|auth|401|credential/i.test(text)) {
-    return "The agents couldn't sign in to the model provider. Add your API key to the project's .env file, restart `langgraph dev`, or switch to Demo in Settings.";
+    return IS_HOSTED
+      ? "The agents couldn't sign in to the model provider. Start a new review in Demo mode to try the app without a model."
+      : "The agents couldn't sign in to the model provider. Add your API key to the project's .env file, restart `langgraph dev`, or start a new review in Demo mode.";
   }
   if (/rate.?limit|429|too large|tokens per minute/i.test(text)) {
     return "The model provider's usage limit was reached. Wait a minute and try again.";
   }
   if (mode === "live" && /internal error/i.test(text)) {
     // The agent server hides the real error from the browser.
-    return "Something went wrong on the agent server. On a free plan this is usually the usage limit: wait a minute and try again. The `langgraph dev` terminal shows the exact cause.";
+    return IS_HOSTED
+      ? "Something went wrong on the agent server. This is usually the free model quota running out: try again later, or start a new review in Demo mode."
+      : "Something went wrong on the agent server. On a free plan this is usually the usage limit: wait a minute and try again. The `langgraph dev` terminal shows the exact cause.";
   }
   return `Something went wrong: ${text}`;
 }
