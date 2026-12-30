@@ -43,7 +43,7 @@ from langchain.tools import ToolRuntime, tool
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langgraph.types import Command
 
-from research_agent import models, papers as P, search_cache, subagents
+from research_agent import models, papers as P, relevance, search_cache, subagents
 from research_agent.config import Settings, get_settings
 
 
@@ -171,6 +171,7 @@ def research(sub_questions: list[str], runtime: ToolRuntime) -> Command:
     results = search_cache.load(_topic(runtime), call_index)
     if results is None:
         workers = max(1, min(len(questions), get_settings().search_concurrency))
+        relevance.review_topic.set(_topic(runtime))  # each search judges papers against the topic
         with ThreadPoolExecutor(max_workers=workers) as pool:
             # Copy this thread's context for each task (here, not inside the worker), so
             # each search keeps the LangGraph stream writer and its LangSmith parent run.

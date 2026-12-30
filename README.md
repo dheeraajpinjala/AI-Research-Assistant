@@ -75,11 +75,14 @@ Groq's free tier allowed about 8,000 tokens per minute and 100 requests per mode
 
 | Setting | Anthropic | Groq |
 |---|---|---|
-| Papers kept per sub-question | 8 | 4 |
+| Papers kept per sub-question | every relevant one, up to 10 | every relevant one, up to 6 |
+| Candidates the relevance check scores | 24 | 16 |
 | Abstract characters (analyst / writer / critic) | 900 / 700 / 400 | 350 / 250 / 150 |
 | Review length | 1,800–2,500 words | 700–1,000 words |
 | Write calls (first draft + revisions) | 3 | 2 |
 | Lead context | full history | older tool results cleared past ~3,000 tokens (`ContextEditingMiddleware`) |
+
+**Which papers are kept.** The ranker orders each sub-question's results by keyword match and citations, then a small model (`RELEVANCE_MODEL`, by default the claim check's model) scores the best candidates 0–3 against the review topic. Every paper scoring 2 or 3 is kept, up to the ceiling (`PAPERS_CEILING`), so a well-studied question keeps more papers and a niche one keeps fewer. Below `PAPERS_FLOOR` (3), the best 1s are added and the search says few papers closely match. If the check fails, the search falls back to the fixed `PAPERS_PER_QUESTION`; `RELEVANCE_CHECK=0` turns it off. Demo mode calls no model, so it keeps the fixed cut. The rubric was checked against hand labels: `gpt-oss-120b` agreed with a person on 22 of 30 borderline-weighted papers, and `gpt-oss-20b` agreed with `gpt-oss-120b` on 90% of 422 papers (`python -m evals.retrieval_baseline`, then `python -m evals.label_relevance`).
 
 A Groq run takes about 5 minutes, mostly waiting out the per-minute limit, which the SDK retries automatically. Tokens are the tighter limit: each model allows about 200,000 tokens a day on the free tier (a rolling 24 hours). Every setting can be overridden in `.env`.
 

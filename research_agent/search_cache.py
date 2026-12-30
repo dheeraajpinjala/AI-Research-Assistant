@@ -40,6 +40,8 @@ def cache_path(topic: str, call_index: int) -> Path:
     s = get_settings()
     parts = [" ".join(topic.lower().split()), str(call_index), s.provider, s.search_model,
              str(s.papers_per_question), str(s.results_per_source), str(s.min_year)]
+    if s.relevance_check:  # a different keep rule gives different papers
+        parts += ["relevance", s.relevance_model, str(s.relevance_candidates), str(s.papers_ceiling), str(s.papers_floor)]
     return cache_dir() / f"{hashlib.sha256(chr(10).join(parts).encode()).hexdigest()[:24]}.json"
 
 

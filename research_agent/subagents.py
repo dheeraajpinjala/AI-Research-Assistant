@@ -23,7 +23,7 @@ from langchain.tools import ToolRuntime, tool
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
-from research_agent import models, papers as P
+from research_agent import models, papers as P, relevance
 from research_agent.config import get_settings
 from research_agent.sources import SOURCES, SourceUnavailable
 
@@ -123,14 +123,15 @@ def run_search(sub_question: str, agent=None) -> tuple[list[P.Paper], str, list[
     s = get_settings()
     result = (agent or search_agent()).invoke({"messages": [HumanMessage(sub_question)], "found": []})
     found = P.dedupe([P.Paper(**p) for p in result.get("found", [])])
-    top = P.rank(sub_question, found, keep=s.papers_per_question, min_year=s.min_year)
+    top, note = relevance.keep_relevant(sub_question, found, s)
     last = result["messages"][-1]
     summary = last.text if hasattr(last, "text") else str(last.content)
     sources = sorted(set(result.get("sources_used", [])))
     if not summary.strip() or "limit" in summary.lower() and "exceeded" in summary.lower():
         # The searcher used its tool-call budget before writing a note.
-        summary = f"Searched {', '.join(sources) or 'no databases'}; kept the {len(top)} most relevant papers."
-    return top, summary, sources
+        summary = f"Searched {', '.join(sources) or 'no databases'}" + (
+            "." if note else f"; kept the {len(top)} most relevant papers.")
+    return top, f"{note} {summary}".strip(), sources
 
 
 # ═══ Analyst ═════════════════════════════════════════════════════════════

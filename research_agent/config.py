@@ -50,6 +50,8 @@ PROFILES: dict[str, dict[str, str]] = {
         "SEARCH_MAX_TOKENS": "8000",
         "JUDGE_MAX_TOKENS": "16000",
         "PAPERS_PER_QUESTION": "8",
+        "PAPERS_CEILING": "10",
+        "RELEVANCE_CANDIDATES": "24",
         "ANALYST_ABSTRACT_CHARS": "900",
         "WRITER_ABSTRACT_CHARS": "700",
         "CRITIC_ABSTRACT_CHARS": "400",
@@ -78,6 +80,8 @@ PROFILES: dict[str, dict[str, str]] = {
         "SEARCH_MAX_TOKENS": "1000",
         "JUDGE_MAX_TOKENS": "1000",  # qwen's free tier: 1,000 output tokens per minute
         "PAPERS_PER_QUESTION": "4",
+        "PAPERS_CEILING": "6",  # more papers would overflow the writer's prompt at 8k tokens a minute
+        "RELEVANCE_CANDIDATES": "16",
         "ANALYST_ABSTRACT_CHARS": "350",
         "WRITER_ABSTRACT_CHARS": "250",
         "CRITIC_ABSTRACT_CHARS": "150",
@@ -179,7 +183,16 @@ class Settings:
     verify_claims: bool = field(default_factory=lambda: _env("VERIFY_CLAIMS", "1") == "1")
 
     # Retrieval and prompt size.
+    # Without the relevance check: how many ranked papers each sub-question keeps.
     papers_per_question: int = field(default_factory=lambda: _int("PAPERS_PER_QUESTION"))
+    # The relevance check: a small model scores each sub-question's best candidates
+    # 0-3 against the review topic, and every paper scoring 2 or 3 is kept, up to the
+    # ceiling. Below the floor, the best 1s are added and the search notes it.
+    relevance_check: bool = field(default_factory=lambda: _env("RELEVANCE_CHECK", "1") == "1")
+    relevance_model: str = field(default_factory=lambda: _env("RELEVANCE_MODEL", _env("VERIFIER_MODEL")))
+    relevance_candidates: int = field(default_factory=lambda: _int("RELEVANCE_CANDIDATES", 24))
+    papers_ceiling: int = field(default_factory=lambda: _int("PAPERS_CEILING", 10))
+    papers_floor: int = field(default_factory=lambda: _int("PAPERS_FLOOR", 3))
     results_per_source: int = field(default_factory=lambda: _int("RESULTS_PER_SOURCE", 15))
     min_year: int | None = field(default_factory=lambda: int(os.environ["MIN_YEAR"]) if os.getenv("MIN_YEAR") else None)
     analyst_abstract_chars: int = field(default_factory=lambda: _int("ANALYST_ABSTRACT_CHARS"))
