@@ -126,7 +126,11 @@ def run_search(sub_question: str, agent=None) -> tuple[list[P.Paper], str, list[
     top = P.rank(sub_question, found, keep=s.papers_per_question, min_year=s.min_year)
     last = result["messages"][-1]
     summary = last.text if hasattr(last, "text") else str(last.content)
-    return top, summary, sorted(set(result.get("sources_used", [])))
+    sources = sorted(set(result.get("sources_used", [])))
+    if not summary.strip() or "limit" in summary.lower() and "exceeded" in summary.lower():
+        # The searcher used its tool-call budget before writing a note.
+        summary = f"Searched {', '.join(sources) or 'no databases'}; kept the {len(top)} most relevant papers."
+    return top, summary, sources
 
 
 # ═══ Analyst ═════════════════════════════════════════════════════════════
@@ -157,7 +161,7 @@ def run_analyst(topic: str, store: dict[str, dict[str, Any]], focus: str = "") -
     papers = P.active_papers(store)
     listing = "\n".join(P.format_paper_line(p, abstract_chars=get_settings().analyst_abstract_chars) for p in papers)
     prompt = f"Topic: {topic}\n{('Focus: ' + focus) if focus else ''}\n\nPapers:\n{listing}"
-    llm = models.analyst_model().with_structured_output(LiteratureAnalysis, method=models.structured_method())
+    llm = models.structured(models.analyst_model(), LiteratureAnalysis)
     return llm.invoke([SystemMessage(ANALYST_PROMPT), HumanMessage(prompt)])
 
 
@@ -235,14 +239,16 @@ def _emit_writer(payload: dict[str, Any]) -> None:
 # ═══ Critic ══════════════════════════════════════════════════════════════
 
 class Rubric(BaseModel):
+    # Verdict and scores first, issues last: if a reply runs long, the part the
+    # run depends on is already written (a cut-off critique once failed a run).
+    verdict: Literal["accept", "revise", "research_more"]
     coverage: int = Field(description="1-5: Covers the main themes of the topic and the retrieved papers")
     grounding: int = Field(description="1-5: Claims are supported by the cited papers' abstracts")
     synthesis: int = Field(description="1-5: Compares and connects papers instead of summarising one by one")
     critical_depth: int = Field(description="1-5: Discusses contradictions, method quality, limitations")
     structure: int = Field(description="1-5: Clear organisation and readable prose")
-    issues: list[str] = Field(description="Specific, actionable problems, most important first")
     missing_topics: list[str] = Field(description="Sub-topics that need more papers, phrased as search questions. Empty if none.")
-    verdict: Literal["accept", "revise", "research_more"]
+    issues: list[str] = Field(description="At most 5 specific, actionable problems, most important first, one sentence each")
 
 
 CRITIC_PROMPT = """You are a strict peer reviewer of literature reviews. Score each
@@ -254,7 +260,7 @@ Choose "research_more" only when an important sub-topic has no papers at all,
 def run_critic(topic: str, store: dict[str, dict[str, Any]], draft: str) -> dict[str, Any]:
     papers = P.active_papers(store)
     listing = "\n".join(P.format_paper_line(p, abstract_chars=get_settings().critic_abstract_chars) for p in papers)
-    llm = models.critic_model().with_structured_output(Rubric, method=models.structured_method())
+    llm = models.structured(models.critic_model(), Rubric)
     rubric: Rubric = llm.invoke([
         SystemMessage(CRITIC_PROMPT),
         HumanMessage(f"Topic: {topic}\n\nPapers:\n{listing}\n\nDraft review:\n{draft}"),

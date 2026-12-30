@@ -12,9 +12,9 @@ Built with **LangChain 1.7** (agents, tools, middleware), **LangGraph 1.3** (run
 flowchart TD
     U([Topic]) --> L
     subgraph Lead["Research Lead · create_agent · Claude Opus 5.6"]
-        L[Plan with write_todos<br/>decide the next step]
+        L[Decide the next step]
     end
-    L -- "research(q1) ‖ research(q2) ‖ …<br/>(parallel tool calls)" --> S
+    L -- "research([q1, q2, …])<br/>(one call, searches run in parallel)" --> S
     subgraph S["Search subagent · Claude Haiku 5.5"]
         direction LR
         S1[semantic_scholar] ~~~ S2[arxiv] ~~~ S3[openalex] ~~~ S4[pubmed] ~~~ S5[crossref] ~~~ S6[core]
@@ -24,7 +24,8 @@ flowchart TD
     L -- write_review --> H{{"⏸ Human approval<br/>approve · edit · reject"}}
     H --> W[Writer · Opus 5.6<br/>cites only [P#] refs]
     L -- critique_review --> C[Critic · Sonnet 5.6<br/>1–5 rubric + citation check]
-    C -- "revise / research_more / accept" --> L
+    C -- "revise: one revision + re-score, in the tool" --> W
+    C -- "research_more / accept" --> L
     L --> O([Review.md + references + scores])
 ```
 
@@ -32,12 +33,13 @@ Unlike v1, the order is not hard-coded: the lead decides when to research more, 
 
 | Middleware | What it does here |
 |---|---|
-| `TodoListMiddleware` | The lead writes and updates an explicit plan |
 | `HumanInTheLoopMiddleware` | Pauses before `write_review` so you can approve, edit or reject the paper set |
 | `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware` | Hard caps on lead turns, research calls and rewrites (cost and loop guard) |
 | `ToolRetryMiddleware` | Retries a failed research call once |
 | `LeadWritesReviewGuard` (custom) | If the lead ends with review text of its own instead of calling `write_review`, discards it and sends the lead back once; a second time, the run stops with a clear message |
 | `AnthropicPromptCachingMiddleware` | Caches the stable prompt prefix |
+
+Every lead turn resends the whole conversation, so the tools do the routine steps themselves instead of spending lead turns on them. `research` takes all the sub-questions at once and replies with the full paper list and refs. The plan shown in the UI is kept by the tools from what has been done. On a "revise" verdict, `critique_review` runs one revision and scores it again. On Groq this took a run from 15 lead calls (63% of its tokens) to about 6.
 
 **Where each library is used**
 
@@ -67,7 +69,7 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 
 Models default to `claude-opus-5-6` (lead, writer), `claude-sonnet-5-6` (analyst, critic) and `claude-haiku-5-5` (search). Claude Opus 5.6 requires 30-day data retention on your Anthropic organisation. Server-side refusal fallbacks are on for Opus and Sonnet (`REFUSAL_FALLBACKS=0` turns them off).
 
-**Groq (has a free tier):** put `GROQ_API_KEY` in `.env` (keys at https://console.groq.com/keys). Models default to `openai/gpt-oss-120b` (lead, analyst, writer, critic) and `qwen/qwen3.8-27b` (search, which can query several databases in one call).
+**Groq (has a free tier):** put `GROQ_API_KEY` in `.env` (keys at https://console.groq.com/keys). Models default to `openai/gpt-oss-120b` (lead, analyst, writer), `openai/gpt-oss-20b` (the claim check) and `qwen/qwen3.8-27b` (search, which can query several databases in one call). Each Groq model has its own daily token limit, so spreading the roles spreads the load.
 
 Groq's free tier allowed about 8,000 tokens per minute and 100 requests per model per day when this was written, and a prompt larger than the per-minute limit fails outright. So the Groq profile keeps every request small:
 
@@ -79,7 +81,19 @@ Groq's free tier allowed about 8,000 tokens per minute and 100 requests per mode
 | Write calls (first draft + revisions) | 3 | 2 |
 | Lead context | full history | older tool results cleared past ~3,000 tokens (`ContextEditingMiddleware`) |
 
-A Groq run takes about 5 minutes, mostly waiting out the per-minute limit, which the SDK retries automatically. A run with one revision used about 18 requests on `gpt-oss-120b` and about 8 on the search model. Tokens are the tighter limit: `gpt-oss-120b` allows 200,000 tokens a day on the free tier (a rolling 24 hours), and one measured run used about 82,000, so expect about two runs a day, fewer with the claim check and evals. Every setting can be overridden in `.env`.
+A Groq run takes about 5 minutes, mostly waiting out the per-minute limit, which the SDK retries automatically. Tokens are the tighter limit: each model allows about 200,000 tokens a day on the free tier (a rolling 24 hours). Every setting can be overridden in `.env`.
+
+### Making the most of Groq's free tier
+
+The measured baseline run used 81,584 tokens, 65,909 of them on `gpt-oss-120b`, so about two runs a day. Since then the lead takes about 6 turns instead of 15, the claim check runs on `gpt-oss-20b`, and evals reuse cached papers. A measured live review used 54,904 tokens, 29,087 of them on `gpt-oss-120b`, with the critic on `gpt-oss-20b`. The critic is back on `gpt-oss-120b` (about 5,000 tokens more per review) because `gpt-oss-20b` scored a review 5.0 out of 5 that the eval judge rated 3 out of 10. `python -m evals.token_report <project or experiment>` prints where a run's tokens went, by step and model (it reads LangSmith and calls no model), so check it after the next live run.
+
+To spend a day's tokens where they tell you the most:
+
+1. **One live review in the web UI** on a topic with known key papers, e.g. "graph neural networks for traffic forecasting". It exercises everything not yet run live: the batched search, the lead guard, the claim check with table rows, the automatic revision and the Source check. Then run `python -m evals.token_report research-assistant-local`.
+2. **One paired eval run:** `python -m evals.run_evals --limit 1 --prefix groq-v2 --seed-from groq-baseline-aa216cd7`. The baseline's papers are reused, so the comparison with `groq-baseline-aa216cd7` measures the changes, not search luck, and spends no search tokens.
+3. Use anything left for more topics (`--limit 3`), which builds a cache that later experiments reuse.
+
+Work that needs no model (tests, the Demo mode, labelling the judge's queue, token reports) costs nothing, so do it first.
 
 Optional, in `.env`: LangSmith tracing and evals (`LANGSMITH_API_KEY`, `LANGSMITH_ENDPOINT` for your region, and `LANGSMITH_AGENT_ID` / `LANGSMITH_AGENT_ENVIRONMENT` for the registered agent; see `.env.example`), `S2_API_KEY` (Semantic Scholar rate-limits anonymous requests), `CORE_API_KEY` (CORE is skipped without it), `NCBI_API_KEY`, `OPENALEX_MAILTO`. Better ranking: `uv pip install -e ".[embeddings]"`.
 
@@ -134,7 +148,10 @@ The dev server proxies `/api` to the agent server. To point it somewhere else, s
 ```bash
 python -m evals.run_evals --limit 3   # start small: each topic is a full agent run
 python -m evals.run_evals --prefix my-change
+python -m evals.run_evals --prefix my-change --seed-from <earlier experiment>   # same papers as that experiment
 ```
+
+Evals reuse each topic's papers from earlier runs (`research_agent/search_cache.py`, files in `.cache/search/`), so experiments compare the change under test rather than search luck, and skip the search tokens. Pass `--fresh-search` to search again. The web UI always searches fresh.
 
 Creates a 12-topic dataset in LangSmith on first run (`evals/topics.py`) and scores each run with:
 
@@ -144,6 +161,7 @@ Creates a 12-topic dataset in LangSmith on first run (`evals/topics.py`) and sco
 | `citation_coverage` | code | Share of retrieved papers the review cites |
 | `no_invented_refs` | code | 1 if no citation points outside the paper list |
 | `paper_count` | code | Papers kept |
+| `key_papers_found` | code | Share of the topic's landmark papers (`KEY_PAPERS` in `evals/topics.py`, each checked to exist in OpenAlex or arXiv) that the search retrieved; the comment names the missing ones |
 | `numbers_grounded` | code | Share of numbers in cited sentences that appear in a cited abstract (years and counts up to 10 skipped) |
 | `claims_supported` | LLM-as-judge | Share of cited sentences that the cited abstracts fully support; the comment lists the ones that aren't (`evals/claims.py`) |
 | `judge_usefulness`, `judge_faithfulness`, `judge_criticality` | LLM-as-judge | Overall quality |
@@ -160,7 +178,9 @@ The claim judge is a model grading a model, so check it against your own reading
 python -m evals.label_claims groq-baseline-aa216cd7   # any experiment names
 ```
 
-This grades every cited sentence in those experiments' reviews and puts one item per sentence in the `claim-check-labels` annotation queue in LangSmith, showing the sentence and exactly the paper text the judge saw. Label each one supported, partly or not supported (keep the output closed so the judge's answer doesn't sway you). Then:
+This grades every cited sentence in those experiments' reviews and puts one item per sentence in the `claim-check-labels` annotation queue in LangSmith, showing the sentence and exactly the paper text the judge saw. Label each one supported, partly or not supported (keep the output closed so the judge's answer doesn't sway you).
+
+Each item also has a `where_to_look` hint, made by code rather than a model: for each cited paper, the abstract sentence that shares the most words with the claim, and which paper (if any) contains each number in it. It speeds up reading but is not an answer: the support can be elsewhere, and shared words don't mean the paper says the same thing. For items recorded before the hint existed, `python -m evals.label_claims --add-hints` queues hinted copies in their place (LangSmith keeps a finished run's inputs as they were). Then:
 
 ```bash
 python -m evals.judge_agreement
@@ -176,7 +196,7 @@ Compare experiments in the LangSmith UI, for example different lead models or ef
 pytest
 ```
 
-Offline: database parsers on sample payloads, deduplication, ranking, the paper-store reducer, the citation check, and full lead-agent runs with a scripted model (parallel research, the approval pause, reject, drop, search subagent).
+Offline: database parsers on sample payloads, deduplication, ranking, the paper-store reducer, the citation check, the claim check, the search cache, the labelling hints, the token report, and full lead-agent runs with a scripted model (batched research, the plan, the approval pause, reject, drop, the automatic revision, the lead guard).
 
 ## Project structure
 
@@ -189,10 +209,12 @@ Offline: database parsers on sample payloads, deduplication, ranking, the paper-
 │   ├── demo.py                # model-free demo backend for the UI
 │   ├── sources.py             # 6 database clients (retry with backoff)
 │   ├── papers.py              # Paper model, dedupe, ranking, citation check
+│   ├── grounding.py           # claim check: grade, rewrite or remove unsupported sentences
+│   ├── search_cache.py        # optional search cache for repeatable evals
 │   ├── models.py              # chat model per role (Anthropic or Groq)
 │   ├── config.py              # settings from env
 │   └── cli.py                 # streaming, approval prompt, resume, output
-├── evals/                     # LangSmith dataset + evaluators
+├── evals/                     # LangSmith dataset, evaluators, judge labelling, token report
 ├── web/                       # React UI (Vite + @langchain/langgraph-sdk useStream)
 └── tests/
 ```

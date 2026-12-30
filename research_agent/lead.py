@@ -4,7 +4,8 @@ This is LangChain's "subagents" multi-agent pattern (the replacement for
 `langgraph-supervisor`). The lead decides what to do next; nothing about the
 order is hard-coded. Guard rails come from middleware:
 
-- TodoListMiddleware            the lead writes and updates an explicit plan
+- (no TodoListMiddleware)       the plan shown in the UI is kept by the tools
+                                themselves, which saves the lead two model calls
 - HumanInTheLoopMiddleware      pauses before `write_review` so a person can
                                 approve, edit or reject the paper set
 - ModelCallLimit/ToolCallLimit  hard caps on cost and loops
@@ -20,6 +21,8 @@ LANGSMITH_TRACING=true.
 
 from __future__ import annotations
 
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, NotRequired
 
 from langchain.agents import AgentState, create_agent
@@ -29,7 +32,6 @@ from langchain.agents.middleware import (
     ContextEditingMiddleware,
     HumanInTheLoopMiddleware,
     ModelCallLimitMiddleware,
-    TodoListMiddleware,
     ToolCallLimitMiddleware,
     ToolRetryMiddleware,
     hook_config,
@@ -39,7 +41,7 @@ from langchain.tools import ToolRuntime, tool
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langgraph.types import Command
 
-from research_agent import models, papers as P, subagents
+from research_agent import models, papers as P, search_cache, subagents
 from research_agent.config import Settings, get_settings
 
 
@@ -53,6 +55,11 @@ class ResearchState(AgentState):
     # (research_agent/grounding.py); None when the check didn't run.
     verification: NotRequired[dict[str, Any] | None]
     review_guard_nudges: NotRequired[int]
+    # The plan the UI shows. Written by the tools from what has been done, not by
+    # the lead, so it costs no model calls.
+    todos: NotRequired[list[dict[str, str]]]
+    # Revisions the critique step made by itself after a "revise" verdict.
+    auto_revisions: NotRequired[int]
 
 
 def _topic(runtime: ToolRuntime) -> str:
@@ -80,43 +87,113 @@ def _emit(runtime: ToolRuntime, **event: Any) -> None:
         pass
 
 
-def _reply(runtime: ToolRuntime, text: str, **updates: Any) -> Command:
+PLAN_STEPS = [
+    ("research", "Search the literature (sub-questions in parallel)"),
+    ("papers", "Check the paper list"),
+    ("analysis", "Analyse themes, contradictions and gaps"),
+    ("draft", "Write the review (after your approval)"),
+    ("critique", "Critique, revise if needed, and finish"),
+]
+
+
+def plan_todos(done: set[str]) -> list[dict[str, str]]:
+    """The fixed plan with each step's status: the first step not done is in progress."""
+    todos, current = [], False
+    for key, content in PLAN_STEPS:
+        if key in done:
+            status = "completed"
+        elif not current:
+            status, current = "in_progress", True
+        else:
+            status = "pending"
+        todos.append({"content": content, "status": status})
+    return todos
+
+
+def _done_steps(state: dict[str, Any], *also: str) -> set[str]:
+    done = set(also)
+    if state.get("papers"):
+        done.add("research")
+    for key in ("analysis", "draft", "critique"):
+        if state.get(key):
+            done.add(key)
+    # A later step done means the earlier ones are behind us, even if one was skipped.
+    order = [key for key, _ in PLAN_STEPS]
+    last = max((order.index(k) for k in done if k in order), default=-1)
+    return done | set(order[:last + 1])
+
+
+def _reply(runtime: ToolRuntime, text: str, *, step: str | None = None, **updates: Any) -> Command:
+    """A tool result, plus the plan updated for what this tool just did."""
+    if step is not None:
+        state = {**(runtime.state or {}), **{k: v for k, v in updates.items() if v}}
+        updates["todos"] = plan_todos(_done_steps(state, step))
     return Command(update={**updates, "messages": [ToolMessage(text, tool_call_id=runtime.tool_call_id)]})
 
 
 # ── Lead tools ────────────────────────────────────────────────────────────
 
-@tool
-def research(sub_question: str, runtime: ToolRuntime) -> Command:
-    """Send a search subagent to find papers for ONE focused sub-question.
-
-    Call this several times in the same turn, one call per sub-question, so the
-    searches run in parallel. Papers found are added to the shared paper list.
-    """
-    _emit(runtime, agent="search", event="started", question=sub_question)
-    found, summary, sources = _impl(runtime, "run_search")(sub_question)
-    _emit(runtime, agent="search", event="finished", question=sub_question,
-          kept=len(found), sources=sources)
-    for paper in found:
-        paper.found_by = [sub_question]
-    batch = {P.paper_key(p): p.model_dump(exclude={"ref"}) for p in found}
-    titles = "\n".join(f"- {p.title} ({p.year or 'n.d.'})" for p in found)
-    text = (f"Search for '{sub_question}' used {', '.join(sources) or 'no databases'} and kept "
-            f"{len(found)} papers.\n{titles}\nSearcher's note: {summary}\n"
-            "Call list_papers to see refs.")
-    return _reply(runtime, text, papers=batch)
+MAX_SUB_QUESTIONS = 5
 
 
-@tool
-def list_papers(runtime: ToolRuntime) -> str:
-    """List the papers collected so far, with their refs (P1, P2, ...)."""
-    store = _store(runtime)
+def _paper_listing(store: dict[str, dict[str, Any]]) -> str:
     active = P.active_papers(store)
     if not active:
         return "No papers collected yet."
     lines = [P.format_paper_line(p) + f" Relevance {p.get('relevance', 0):.2f}." for p in active]
     dropped = len(store) - len(active)
     return "\n".join(lines) + (f"\n({dropped} papers excluded)" if dropped else "")
+
+
+@tool
+def research(sub_questions: list[str], runtime: ToolRuntime) -> Command:
+    """Send search subagents to find papers, one per focused sub-question (3-5 of
+    them), all in this one call; they run in parallel. Papers found are added to
+    the shared paper list, and the reply lists every paper with its ref (P1, P2, ...).
+    """
+    questions = [q.strip() for q in sub_questions if q and q.strip()][:MAX_SUB_QUESTIONS]
+    if not questions:
+        return _reply(runtime, "Give at least one sub-question.")
+    run_search = _impl(runtime, "run_search")
+
+    def one(question: str):
+        _emit(runtime, agent="search", event="started", question=question)
+        found, summary, sources = run_search(question)
+        _emit(runtime, agent="search", event="finished", question=question, kept=len(found), sources=sources)
+        return question, found, summary, sources
+
+    call_index = sum(1 for m in runtime.state.get("messages", [])
+                     if isinstance(m, ToolMessage) and m.name == "research")
+    results = search_cache.load(_topic(runtime), call_index)
+    if results is None:
+        workers = max(1, min(len(questions), get_settings().search_concurrency))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            # Copy this thread's context for each task (here, not inside the worker), so
+            # each search keeps the LangGraph stream writer and its LangSmith parent run.
+            futures = [pool.submit(contextvars.copy_context().run, one, q) for q in questions]
+            results = [f.result() for f in futures]
+        search_cache.save(_topic(runtime), call_index, results)
+
+    batch: dict[str, dict[str, Any]] = {}
+    notes = []
+    for question, found, summary, sources in results:
+        for paper in found:
+            key = P.paper_key(paper)
+            entry = batch.get(key) or paper.model_dump(exclude={"ref"})
+            entry["found_by"] = sorted(set(entry.get("found_by") or []) | {question})
+            batch[key] = entry
+        notes.append(f"- '{question}': {len(found)} papers from {', '.join(sources) or 'no databases'}. {summary}")
+    # The same reducer the graph applies, so these refs match the state's.
+    merged = P.merge_papers(_store(runtime), batch)
+    text = ("Searches:\n" + "\n".join(notes) + f"\n\nPaper list ({len(P.active_papers(merged))} papers):\n"
+            + _paper_listing(merged))
+    return _reply(runtime, text, step="research", papers=batch)
+
+
+@tool
+def list_papers(runtime: ToolRuntime) -> str:
+    """List the papers collected so far, with their refs (P1, P2, ...)."""
+    return _paper_listing(_store(runtime))
 
 
 @tool
@@ -127,7 +204,7 @@ def drop_papers(refs: list[str], reason: str, runtime: ToolRuntime) -> Command:
     hits = {by_ref[r]: {"excluded": True} for r in refs if r in by_ref}
     missing = [r for r in refs if r not in by_ref]
     text = f"Excluded {len(hits)} papers ({reason})." + (f" Unknown refs: {missing}" if missing else "")
-    return _reply(runtime, text, papers=hits)
+    return _reply(runtime, text, step="papers", papers=hits)
 
 
 @tool
@@ -141,7 +218,7 @@ def analyze_literature(runtime: ToolRuntime, focus: str = "") -> Command:
     analysis = _impl(runtime, "run_analyst")(_topic(runtime), store, focus).model_dump()
     text = (f"Analysis ready: {len(analysis['themes'])} themes, {len(analysis['contradictions'])} "
             f"contradictions, {len(analysis['gaps'])} gaps.\n\n" + subagents.analysis_to_text(analysis))
-    return _reply(runtime, text, analysis=analysis)
+    return _reply(runtime, text, step="analysis", analysis=analysis)
 
 
 @tool
@@ -160,18 +237,22 @@ def write_review(instructions: str, runtime: ToolRuntime, exclude_refs: list[str
         store = {k: ({**p, "excluded": True} if k in dropped else p) for k, p in store.items()}
     if not P.active_papers(store):
         return _reply(runtime, "No papers to write from; research first.", papers=dropped)
-    _emit(runtime, agent="writer", event="started")
-    result = _impl(runtime, "run_writer")(
-        _topic(runtime), store, runtime.state.get("analysis"), instructions,
-        previous_draft=runtime.state.get("draft", ""), critique=runtime.state.get("critique"),
-    )
-    draft, verification = (result, None) if isinstance(result, str) else result
-    check = P.check_citations(draft, store)
+    draft, verification, check = _run_writer(runtime, store, instructions, runtime.state.get("draft", ""),
+                                             runtime.state.get("critique"))
     text = (f"Draft written: {len(draft.split())} words, cites {len(check['cited'])} papers. "
             + (f"The reviewer excluded {len(dropped)} papers. " if dropped else "")
             + _verification_note(verification)
             + f"Unknown refs: {check['unknown_refs'] or 'none'}. Call critique_review next.")
-    return _reply(runtime, text, draft=draft, papers=dropped, verification=verification)
+    return _reply(runtime, text, step="draft", draft=draft, papers=dropped, verification=verification)
+
+
+def _run_writer(runtime: ToolRuntime, store: dict[str, dict[str, Any]], instructions: str,
+                previous_draft: str, critique: dict[str, Any] | None):
+    _emit(runtime, agent="writer", event="started")
+    result = _impl(runtime, "run_writer")(_topic(runtime), store, runtime.state.get("analysis"), instructions,
+                                          previous_draft=previous_draft, critique=critique)
+    draft, verification = (result, None) if isinstance(result, str) else result
+    return draft, verification, P.check_citations(draft, store)
 
 
 def _verification_note(verification: dict[str, Any] | None) -> str:
@@ -190,15 +271,51 @@ def critique_review(runtime: ToolRuntime) -> Command:
     draft = runtime.state.get("draft")
     if not draft:
         return _reply(runtime, "No draft yet; call write_review first.")
+    store = _store(runtime)
     _emit(runtime, agent="critic", event="started")
-    critique = _impl(runtime, "run_critic")(_topic(runtime), _store(runtime), draft)
+    try:
+        critique = _impl(runtime, "run_critic")(_topic(runtime), store, draft)
+    except Exception as e:  # noqa: BLE001 - a failed critique must not lose the review
+        return _reply(runtime, f"The critic could not score this draft ({type(e).__name__}); the draft "
+                      "stands as written. Finish, and mention that it was not scored.", step="critique")
+    updates: dict[str, Any] = {"critique": critique}
+    revised = runtime.state.get("auto_revisions", 0)
+    note = ""
+    if critique["verdict"] == "revise" and revised < get_settings().auto_revisions:
+        # Revise here rather than handing back to the lead: the lead would only
+        # pass the issues on, and every lead turn resends its whole context.
+        first = critique
+        draft, verification, check = _run_writer(runtime, store, revision_instructions(critique), draft, critique)
+        _emit(runtime, agent="critic", event="started")
+        try:
+            critique = _impl(runtime, "run_critic")(_topic(runtime), store, draft)
+        except Exception:  # noqa: BLE001 - keep the revision; report the first draft's scores
+            critique = {**first, "rescored": False}
+        updates.update(draft=draft, verification=verification, critique=critique, auto_revisions=revised + 1)
+        note = (f"First draft: {first['verdict']} (mean {first['mean_score']}). Revised once from the critique: "
+                f"{len(draft.split())} words, cites {len(check['cited'])} papers. "
+                + _verification_note(verification)
+                + ("Scores for the revision:\n" if critique.get("rescored", True)
+                   else "The revision could not be scored; these are the first draft's scores:\n"))
+    text = note + _critique_text(critique)
+    if critique["verdict"] == "revise":
+        text += "\nThe review was already revised once; finish unless an issue is serious."
+    return _reply(runtime, text, step="critique", **updates)
+
+
+def revision_instructions(critique: dict[str, Any]) -> str:
+    issues = "\n".join(f"- {i}" for i in critique.get("issues") or []) or "- Improve synthesis and depth."
+    return ("Revise the draft to fix the critic's issues. Keep what works; change only what the "
+            f"issues need, using only the paper list.\nIssues:\n{issues}")
+
+
+def _critique_text(critique: dict[str, Any]) -> str:
     scores = ", ".join(f"{k} {critique[k]}" for k in
                        ("coverage", "grounding", "synthesis", "critical_depth", "structure"))
-    text = (f"Verdict: {critique['verdict']} (mean {critique['mean_score']}; {scores}).\n"
+    return (f"Verdict: {critique['verdict']} (mean {critique['mean_score']}; {scores}).\n"
             "Issues:\n" + "\n".join(f"- {i}" for i in critique["issues"]) +
             ("\nMissing topics:\n" + "\n".join(f"- {m}" for m in critique["missing_topics"])
              if critique["missing_topics"] else ""))
-    return _reply(runtime, text, critique=critique)
 
 
 LEAD_TOOLS = [research, list_papers, drop_papers, analyze_literature, write_review, critique_review]
@@ -207,16 +324,21 @@ LEAD_PROMPT = """You lead a small team that writes evidence-based literature rev
 Your tools call specialist subagents; you decide what to do and in what order.
 
 A good run usually looks like this, but adapt it to the topic:
-1. Plan 3-5 focused sub-questions that together cover the topic.
-2. Call `research` once per sub-question IN THE SAME TURN so the searches run in parallel.
-3. Call `list_papers`; drop papers that are off-topic or clearly weak.
-   Aim for roughly 12-25 relevant papers. Research a gap again if coverage is thin.
-4. Call `analyze_literature`.
-5. Call `write_review` with clear instructions. A human approves the paper set first;
-   if they reject, follow their feedback.
-6. Call `critique_review`. If the verdict is "revise", call `write_review` again with the
-   issues as instructions. If it is "research_more", research the missing topics, then
-   analyse and write again. Stop once the verdict is "accept" or you have revised twice.
+1. Call `research` ONCE with 3-5 focused sub-questions that together cover the topic;
+   they run in parallel and the reply lists every paper with its ref.
+2. Drop papers that are off-topic or clearly weak with `drop_papers` (skip this if all
+   are relevant). Aim for roughly 12-25 relevant papers; research a gap again only if
+   coverage is clearly thin.
+3. Call `analyze_literature`.
+4. Call `write_review` with clear instructions. Calling it pauses the run for the human
+   to approve the paper set, so never ask for approval in a message: just call it.
+   If they reject, follow their feedback.
+5. Call `critique_review`. On a "revise" verdict it revises the review once by itself
+   and scores the revision. If the verdict is "research_more", research the missing
+   topics, then analyse and write again. Otherwise finish.
+
+Every turn costs a model call, so combine steps where you can and don't call a tool
+just to look at something the last reply already showed.
 
 Only `write_review` writes the review: never write review text, sections or findings
 yourself, and never add facts from your own knowledge. If searches keep returning
@@ -242,6 +364,10 @@ message saying that too few papers were found."""
 
 REVIEW_GUARD_STOP = ("Stopped without a review: the lead tried to write the review itself instead "
                      "of using the paper list, so the text was discarded. Try a broader topic.")
+
+REVIEW_GUARD_NOT_CALLED = """[Automatic check] You ended without calling `write_review`,
+so no review exists yet. Call `write_review` now with your instructions for the writer.
+The human approval happens automatically when you call it; don't ask for it in a message."""
 
 MAX_REVIEW_GUARD_NUDGES = 1
 
@@ -270,12 +396,19 @@ class LeadWritesReviewGuard(AgentMiddleware):
         last = state["messages"][-1] if state.get("messages") else None
         if not isinstance(last, AIMessage) or last.tool_calls or state.get("draft"):
             return None
-        if not looks_like_review(last):
-            return None
         nudges = state.get("review_guard_nudges", 0)
+        has_papers = bool(P.active_papers(state.get("papers") or {}))
+        if not looks_like_review(last):
+            # Ending with papers but no draft: usually it announced the next step, or
+            # asked for approval in text, instead of calling write_review.
+            rejected = any(isinstance(m, ToolMessage) and m.name == "write_review" and m.status == "error"
+                           for m in state["messages"])  # the human said no: stopping is fine
+            if has_papers and not rejected and nudges < MAX_REVIEW_GUARD_NUDGES:
+                return {"messages": [HumanMessage(REVIEW_GUARD_NOT_CALLED, name="review_guard")],
+                        "review_guard_nudges": nudges + 1, "jump_to": "model"}
+            return None
         if nudges >= MAX_REVIEW_GUARD_NUDGES:
             return {"messages": [AIMessage(REVIEW_GUARD_STOP, id=last.id)]}
-        has_papers = bool(P.active_papers(state.get("papers") or {}))
         return {
             "messages": [
                 AIMessage("(Review text discarded: the review must come from write_review.)", id=last.id),
@@ -305,7 +438,6 @@ def _context_middleware(s: Settings) -> list:
     return [ContextEditingMiddleware(edits=[ClearToolUsesEdit(
         trigger=s.lead_context_trigger,
         keep=2,
-        exclude_tools=("write_todos",),
         placeholder="[Older tool result cleared to save space. Call list_papers for the current paper list.]",
     )])]
 
@@ -319,7 +451,6 @@ def build_agent(checkpointer: Any = None, settings: Settings | None = None, mode
         system_prompt=LEAD_PROMPT,
         state_schema=ResearchState,
         middleware=[
-            TodoListMiddleware(),
             HumanInTheLoopMiddleware(interrupt_on={
                 "write_review": {
                     "allowed_decisions": ["approve", "edit", "reject"],

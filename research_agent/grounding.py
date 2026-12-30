@@ -156,7 +156,7 @@ def check_claims(claims: list[Claim], by_ref: dict[str, dict[str, Any]], model: 
     so a claim the model skipped is simply missing from the result."""
     from research_agent import models
 
-    grader = model.with_structured_output(ClaimVerdicts, method=models.structured_method(settings))
+    grader = models.structured(model, ClaimVerdicts, settings)
     verdicts: dict[int, ClaimVerdict] = {}
     for batch in _batches(claims, settings):
         listing = "\n".join(f"{c.id}. ({', '.join(c.refs)}) {c.text}" for c in batch)
@@ -258,7 +258,7 @@ def fix_unsupported(draft: str, store: dict[str, dict[str, Any]], *, grader: Any
         return draft, report
 
     by_id = {c.id: c for c in claims}
-    editor = fixer.with_structured_output(SentenceFixes, method=models.structured_method(settings))
+    editor = models.structured(fixer, SentenceFixes, settings)
     fixes: dict[int, str] = {}
     rejected = 0
     for batch in _batches(list(flagged), settings):

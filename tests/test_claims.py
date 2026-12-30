@@ -56,3 +56,22 @@ def test_claims_supported_scores_one_verdict_per_claim(monkeypatch):
     assert checked["score"] == 2
     assert "skipped 2" in supported["comment"]
     assert "not_supported" in supported["comment"]
+
+
+def test_key_papers_found_matches_title_fragments():
+    from evals.run_evals import key_papers_found
+    store = {"a": {"title": "Graph WaveNet for Deep Spatial-Temporal Graph Modeling"},
+             "b": {"title": "Diffusion Convolutional Recurrent Neural Network: Data-Driven Traffic Forecasting",
+                   "excluded": True}}
+    r = key_papers_found({"topic": "graph neural networks for traffic forecasting"}, {"store": store})
+    assert round(r["score"], 2) == 0.67 and "spatio-temporal graph convolutional" in r["comment"]
+    assert key_papers_found({"topic": "an unlisted topic"}, {"store": store}) is None
+    own = key_papers_found({"topic": "x"}, {"store": store}, reference_outputs={"key_papers": ["graph wavenet"]})
+    assert own["score"] == 1.0 and own["comment"] == "all found"
+
+
+def test_groq_max_tokens_shrinks_to_fit_the_per_request_limit():
+    from research_agent.models import fit_max_tokens
+    assert fit_max_tokens(3000, 4000) == 4000            # short prompt: unchanged
+    assert fit_max_tokens(13000, 4000) == 8000 - 13000 // 3 - 300   # long prompt: shrinks
+    assert fit_max_tokens(40000, 4000) == 512           # never below a usable floor

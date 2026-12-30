@@ -16,7 +16,8 @@ from typing import Any
 
 from langsmith import Client
 
-from evals.label_claims import FEEDBACK_KEY, PROJECT, VERDICT_SCORE
+from evals.ls_runs import root_runs
+from evals.label_claims import FEEDBACK_KEY, PROJECT, VERDICT_SCORE, latest_per_claim
 
 LABELS = ["supported", "partly", "not_supported"]
 _BY_SCORE = {v: k for k, v in VERDICT_SCORE.items()}
@@ -48,7 +49,7 @@ def agreement(pairs: list[tuple[str, str]]) -> dict[str, Any]:
 
 def main() -> None:
     client = Client()
-    runs = list(client.list_runs(project_name=PROJECT, is_root=True))
+    runs = root_runs(client, PROJECT) if client.has_project(PROJECT) else []
     if not runs:
         print(f"No sentences in '{PROJECT}' yet. Run: python -m evals.label_claims <experiment>")
         return
@@ -56,6 +57,8 @@ def main() -> None:
     for fb in client.list_feedback(run_ids=[r.id for r in runs], feedback_key=[FEEDBACK_KEY]):
         if (label := human_label(fb)) is not None:
             labels[str(fb.run_id)] = label
+    runs = latest_per_claim(runs, set(labels))  # hinted copies repeat a claim; count it once
+    labels = {k: v for k, v in labels.items() if k in {str(r.id) for r in runs}}
 
     pairs, rows = [], []
     for r in runs:

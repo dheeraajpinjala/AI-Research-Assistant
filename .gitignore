@@ -11,3 +11,4 @@ build/
 checkpoints.sqlite*
 outputs/
 .langgraph_api/
+.cache/

@@ -5,7 +5,8 @@ Two model providers are supported:
 - anthropic: Claude models (Opus leads and writes, Sonnet analyses and critiques,
   Haiku searches). Needs ANTHROPIC_API_KEY or an `ant auth login` profile.
 - groq: open models on Groq (gpt-oss-120b for the main roles, Qwen 3.8 27B for
-  search, which spreads the free tier's per-model daily request limit). Needs GROQ_API_KEY. Groq's free tier allows about 8,000 tokens per
+  search, gpt-oss-20b for the claim check: each Groq model has its own
+  daily token limit, so spreading roles spreads the load). Needs GROQ_API_KEY. Groq's free tier allows about 8,000 tokens per
   minute, and a prompt bigger than that fails outright, so this profile uses
   fewer papers, shorter abstracts, a shorter review and one revision at most.
   (The SDK waits out 429s by itself, so runs are slower, not broken.)
@@ -33,6 +34,7 @@ PROFILES: dict[str, dict[str, str]] = {
         "WRITER_MODEL": "claude-opus-5-6",
         "ANALYST_MODEL": "claude-sonnet-5-6",
         "CRITIC_MODEL": "claude-sonnet-5-6",
+        "VERIFIER_MODEL": "claude-sonnet-5-6",  # the claim check
         "SEARCH_MODEL": "claude-haiku-5-5",
         "JUDGE_MODEL": "claude-sonnet-5-6",  # evals only: not the writer's model
         "LEAD_EFFORT": "medium",
@@ -53,12 +55,14 @@ PROFILES: dict[str, dict[str, str]] = {
         "CRITIC_ABSTRACT_CHARS": "400",
         "REVIEW_WORDS": "1,800-2,500",
         "LEAD_CONTEXT_TRIGGER": "0",
+        "SEARCH_CONCURRENCY": "5",
     },
     "groq": {
         "LEAD_MODEL": "openai/gpt-oss-120b",
         "WRITER_MODEL": "openai/gpt-oss-120b",
         "ANALYST_MODEL": "openai/gpt-oss-120b",
-        "CRITIC_MODEL": "openai/gpt-oss-120b",
+        "CRITIC_MODEL": "openai/gpt-oss-120b",  # gpt-oss-20b scored a review 5.0 that the eval judge rated 3/10
+        "VERIFIER_MODEL": "openai/gpt-oss-20b",  # the claim check: its own daily token pool
         "SEARCH_MODEL": "qwen/qwen3.8-27b",  # calls several databases in one turn
         "JUDGE_MODEL": "qwen/qwen3.8-27b",  # evals only: not the writer's model
         "LEAD_EFFORT": "low",
@@ -68,9 +72,9 @@ PROFILES: dict[str, dict[str, str]] = {
         "SEARCH_EFFORT": "low",
         "JUDGE_EFFORT": "low",
         "LEAD_MAX_TOKENS": "1500",
-        "WRITER_MAX_TOKENS": "3000",
+        "WRITER_MAX_TOKENS": "4000",  # 3,000 cut a review off mid-sentence
         "ANALYST_MAX_TOKENS": "2500",
-        "CRITIC_MAX_TOKENS": "1500",
+        "CRITIC_MAX_TOKENS": "3000",  # 1,500 cut the rubric off before the verdict
         "SEARCH_MAX_TOKENS": "1000",
         "JUDGE_MAX_TOKENS": "1000",  # qwen's free tier: 1,000 output tokens per minute
         "PAPERS_PER_QUESTION": "4",
@@ -81,6 +85,7 @@ PROFILES: dict[str, dict[str, str]] = {
         "MAX_WRITE_CALLS": "2",
         "LEAD_CONTEXT_TRIGGER": "3000",
         "MAX_SEARCH_TOOL_CALLS": "4",
+        "SEARCH_CONCURRENCY": "2",  # Qwen's free tier allows about 8,000 tokens a minute
     },
 }
 
@@ -131,6 +136,7 @@ class Settings:
     writer_model: str = field(default_factory=lambda: _env("WRITER_MODEL"))
     analyst_model: str = field(default_factory=lambda: _env("ANALYST_MODEL"))
     critic_model: str = field(default_factory=lambda: _env("CRITIC_MODEL"))
+    verifier_model: str = field(default_factory=lambda: _env("VERIFIER_MODEL"))
     search_model: str = field(default_factory=lambda: _env("SEARCH_MODEL"))
     # Grades reviews in evals/. A different model from the writer, so the
     # system isn't scored by the model that wrote the text.
@@ -161,6 +167,10 @@ class Settings:
     max_research_calls: int = field(default_factory=lambda: _int("MAX_RESEARCH_CALLS", 8))
     max_write_calls: int = field(default_factory=lambda: _int("MAX_WRITE_CALLS", 3))
     max_search_tool_calls: int = field(default_factory=lambda: _int("MAX_SEARCH_TOOL_CALLS", 6))
+    # Search subagents running at once inside one `research` call.
+    search_concurrency: int = field(default_factory=lambda: _int("SEARCH_CONCURRENCY", 3))
+    # Revisions `critique_review` makes by itself after a "revise" verdict.
+    auto_revisions: int = field(default_factory=lambda: _int("AUTO_REVISIONS", 1))
     # After each draft, grade every cited sentence against its papers and rewrite
     # or remove the ones that claim more than the papers say (two extra model calls).
     verify_claims: bool = field(default_factory=lambda: _env("VERIFY_CLAIMS", "1") == "1")

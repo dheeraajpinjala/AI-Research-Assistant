@@ -61,35 +61,18 @@ class DemoLeadModel(BaseChatModel):
                 for i, (n, a) in enumerate(items)])
 
         qs = _sub_questions(topic)
-        todos = [
-            {"content": "Search the literature (3 sub-questions in parallel)", "status": "in_progress"},
-            {"content": "Review the paper list", "status": "pending"},
-            {"content": "Analyse themes, contradictions and gaps", "status": "pending"},
-            {"content": "Write the review (after human approval)", "status": "pending"},
-            {"content": "Critique and finish", "status": "pending"},
-        ]
-
-        def todo_state(n_done: int) -> list[dict]:
-            return [{**t, "status": "completed" if i < n_done else "in_progress" if i == n_done else "pending"}
-                    for i, t in enumerate(todos)]
-
+        # The plan in the UI is kept by the tools (lead.plan_todos), as in a live run.
         if "research" not in names:
-            msg = calls(("write_todos", {"todos": todo_state(0)}),
-                        *[("research", {"sub_question": q}) for q in qs])
-        elif "list_papers" not in names:
-            msg = calls(("write_todos", {"todos": todo_state(1)}), ("list_papers", {}))
+            msg = calls(("research", {"sub_questions": qs}))
         elif "analyze_literature" not in names:
-            msg = calls(("write_todos", {"todos": todo_state(2)}), ("analyze_literature", {}))
+            msg = calls(("analyze_literature", {}))
         elif "write_review" not in names:
-            msg = calls(("write_todos", {"todos": todo_state(3)}),
-                        ("write_review", {"instructions": "Organise by sub-question; flag gaps."}))
+            msg = calls(("write_review", {"instructions": "Organise by sub-question; flag gaps."}))
         elif done[-1].name == "write_review" and done[-1].status == "error":
             msg = AIMessage(f"The reviewer rejected the paper set: {done[-1].content}\n\n"
                             f"In a live run I would adjust the search and try again. ({DEMO_NOTE})")
         elif "critique_review" not in names:
-            msg = calls(("write_todos", {"todos": todo_state(4)}), ("critique_review", {}))
-        elif names[-1] == "critique_review":
-            msg = calls(("write_todos", {"todos": todo_state(5)}))
+            msg = calls(("critique_review", {}))
         else:
             msg = AIMessage(f"Finished the demo review of **{topic}**. The paper list and "
                             f"references are real search results; the review text and scores "

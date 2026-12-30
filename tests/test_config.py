@@ -45,6 +45,13 @@ def test_bad_provider_rejected(clean_env):
 def test_groq_client_settings(clean_env):
     clean_env.setenv("GROQ_API_KEY", "test")
     llm = models.lead_model()
-    assert type(llm).__name__ == "ChatGroq"
+    from langchain_groq import ChatGroq
+    assert isinstance(llm, ChatGroq)  # FittedChatGroq: max_tokens shrinks for long prompts
     assert llm.model_name == "openai/gpt-oss-120b"
     assert llm.reasoning_effort == "low"
+
+
+def test_groq_critic_and_claim_check_models(clean_env):
+    clean_env.setenv("GROQ_API_KEY", "test")
+    assert models.critic_model().model_name == "openai/gpt-oss-120b"
+    assert models.verifier_model().model_name == "openai/gpt-oss-20b"

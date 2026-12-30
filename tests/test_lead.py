@@ -1,7 +1,8 @@
 """End-to-end wiring of the lead agent with a scripted model and stubbed subagents.
 
 No API calls: checks parallel research merging into shared state, the
-human-approval pause before write_review, resume, and the critique step.
+human-approval pause before write_review, resume, the critique step, the
+revision it makes by itself, and the plan the tools keep for the UI.
 """
 
 from typing import Any
@@ -49,8 +50,7 @@ def build(script):
 
 def test_parallel_research_approval_and_critique(stubs):
     agent = build([
-        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1),
-                                  call("research", {"sub_question": "q2"}, 2)]),
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1", "q2"]}, 1)]),
         AIMessage("", tool_calls=[call("write_review", {"instructions": "thematic"}, 3)]),
         AIMessage("", tool_calls=[call("critique_review", {}, 4)]),
         AIMessage("Done: review accepted."),
@@ -78,7 +78,7 @@ def test_parallel_research_approval_and_critique(stubs):
 
 def test_revision_does_not_ask_again(stubs):
     agent = build([
-        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1)]),
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
         AIMessage("", tool_calls=[call("write_review", {"instructions": "first"}, 2)]),
         AIMessage("", tool_calls=[call("critique_review", {}, 3)]),
         AIMessage("", tool_calls=[call("write_review", {"instructions": "fix issues"}, 4)]),
@@ -102,7 +102,7 @@ def test_unticked_papers_excluded_in_one_approval(stubs, monkeypatch):
         return "Review citing [P2]."
     monkeypatch.setattr(subagents, "run_writer", writer)
     agent = build([
-        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1)]),
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
         AIMessage("", tool_calls=[call("write_review", {"instructions": "lead's plan"}, 2)]),
         AIMessage("Done."),
     ])
@@ -121,7 +121,7 @@ def test_reject_skips_writer(stubs, monkeypatch):
     called = []
     monkeypatch.setattr(subagents, "run_writer", lambda *a, **k: called.append(1) or "x")
     agent = build([
-        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1)]),
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
         AIMessage("", tool_calls=[call("write_review", {"instructions": "go"}, 2)]),
         AIMessage("Understood, stopping."),
     ])
@@ -135,14 +135,16 @@ def test_reject_skips_writer(stubs, monkeypatch):
 
 def test_drop_papers_excludes_from_active(stubs):
     agent = build([
-        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1)]),
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
         AIMessage("", tool_calls=[call("drop_papers", {"refs": ["P1", "P99"], "reason": "off-topic"}, 2)]),
         AIMessage("ok"),
+        AIMessage("Stopping here."),  # answers the guard's nudge to call write_review
     ])
     final = agent.invoke(lead.initial_input("topic"), {"configurable": {"thread_id": "t3"}})
     active = [p["ref"] for p in P.active_papers(final["papers"])]
     assert active == ["P2", "P3"]
-    assert "Unknown refs: ['P99']" in final["messages"][-2].content
+    drop_reply = [m for m in final["messages"] if m.type == "tool" and m.name == "drop_papers"][0]
+    assert "Unknown refs: ['P99']" in drop_reply.content
 
 
 def test_search_subagent_collects_and_ranks(monkeypatch):
@@ -174,7 +176,7 @@ SELF_WRITTEN = "# My review\n\n## Background\n\n" + "AlphaFold changed everythin
 
 def test_lead_writing_review_itself_is_sent_back_to_writer(stubs):
     agent = build([
-        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1)]),
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
         AIMessage(SELF_WRITTEN),                                                    # the lead improvises
         AIMessage("", tool_calls=[call("write_review", {"instructions": "use what we have"}, 2)]),
         AIMessage("", tool_calls=[call("critique_review", {}, 3)]),
@@ -196,7 +198,7 @@ def test_lead_writing_review_itself_is_sent_back_to_writer(stubs):
 
 def test_lead_writing_review_twice_stops_cleanly(stubs):
     agent = build([
-        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1)]),
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
         AIMessage(SELF_WRITTEN),
         AIMessage(SELF_WRITTEN),                                                    # ignores the nudge
     ])
@@ -219,7 +221,7 @@ def test_verification_is_saved_with_the_draft(stubs, monkeypatch):
                     "deleted": 0}
     monkeypatch.setattr(subagents, "run_writer", lambda *a, **k: ("Review citing [P1].", verification))
     agent = build([
-        AIMessage("", tool_calls=[call("research", {"sub_question": "q1"}, 1)]),
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
         AIMessage("", tool_calls=[call("write_review", {"instructions": "x"}, 2)]),
         AIMessage("Done."),
     ])
@@ -229,3 +231,141 @@ def test_verification_is_saved_with_the_draft(stubs, monkeypatch):
     assert final["draft"] == "Review citing [P1]." and final["verification"] == verification
     note = [m for m in final["messages"] if m.type == "tool" and m.name == "write_review"][0].text
     assert "Claim check: 1 supported" in note
+
+
+def test_research_reply_lists_refs_matching_state(stubs):
+    agent = build([AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1", "q2"]}, 1)]),
+                   AIMessage("ok"), AIMessage("Stopping here.")])
+    final = agent.invoke(lead.initial_input("topic"), {"configurable": {"thread_id": "t-refs"}})
+    reply = [m for m in final["messages"] if m.type == "tool"][0].text
+    for p in final["papers"].values():
+        assert f"[{p['ref']}] {p['title']}" in reply
+    assert "Paper list (5 papers)" in reply
+
+
+def test_plan_is_kept_by_the_tools(stubs):
+    agent = build([
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
+        AIMessage("", tool_calls=[call("write_review", {"instructions": "x"}, 2)]),
+        AIMessage("", tool_calls=[call("critique_review", {}, 3)]),
+        AIMessage("Done."),
+    ])
+    config = {"configurable": {"thread_id": "t-plan"}}
+    agent.invoke(lead.initial_input("topic"), config)
+    todos = agent.get_state(config).values["todos"]
+    assert [t["status"] for t in todos] == ["completed", "in_progress", "pending", "pending", "pending"]
+    final = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config)
+    assert all(t["status"] == "completed" for t in final["todos"])
+
+
+def _rubric(verdict, issues=()):
+    return {"coverage": 3, "grounding": 4, "synthesis": 2, "critical_depth": 2, "structure": 3,
+            "issues": list(issues), "missing_topics": [], "verdict": verdict,
+            "mean_score": 2.8 if verdict == "revise" else 4.0, "citation_check": {}}
+
+
+def test_revise_verdict_revises_once_inside_the_critique(stubs, monkeypatch):
+    drafts = iter(["First draft [P1].", "Revised draft [P1] [P2]."])
+    seen = []
+    def writer(topic, store, analysis, instructions, previous_draft="", critique=None):
+        seen.append((instructions, previous_draft))
+        return next(drafts)
+    verdicts = iter([_rubric("revise", ["Compare methods directly"]), _rubric("accept")])
+    monkeypatch.setattr(subagents, "run_writer", writer)
+    monkeypatch.setattr(subagents, "run_critic", lambda topic, store, draft: next(verdicts))
+    agent = build([
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
+        AIMessage("", tool_calls=[call("write_review", {"instructions": "x"}, 2)]),
+        AIMessage("", tool_calls=[call("critique_review", {}, 3)]),
+        AIMessage("Done."),
+    ])
+    config = {"configurable": {"thread_id": "t-auto"}}
+    agent.invoke(lead.initial_input("topic"), config)
+    final = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config)
+    assert final["draft"] == "Revised draft [P1] [P2]."
+    assert final["critique"]["verdict"] == "accept" and final["auto_revisions"] == 1
+    assert "Compare methods directly" in seen[1][0] and seen[1][1] == "First draft [P1]."
+    note = [m for m in final["messages"] if m.type == "tool" and m.name == "critique_review"][0].text
+    assert "Revised once from the critique" in note
+    assert not agent.get_state(config).interrupts
+
+
+def test_second_revise_verdict_does_not_loop(stubs, monkeypatch):
+    writes = []
+    monkeypatch.setattr(subagents, "run_writer", lambda *a, **k: writes.append(1) or "Draft [P1].")
+    monkeypatch.setattr(subagents, "run_critic", lambda topic, store, draft: _rubric("revise", ["x"]))
+    agent = build([
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
+        AIMessage("", tool_calls=[call("write_review", {"instructions": "x"}, 2)]),
+        AIMessage("", tool_calls=[call("critique_review", {}, 3)]),
+        AIMessage("Done."),
+    ])
+    config = {"configurable": {"thread_id": "t-loop"}}
+    agent.invoke(lead.initial_input("topic"), config)
+    final = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config)
+    assert len(writes) == 2  # the first draft and one automatic revision, no more
+    note = [m for m in final["messages"] if m.type == "tool" and m.name == "critique_review"][0].text
+    assert "already revised once" in note
+
+
+def test_parallel_searches_keep_the_callers_context(stubs, monkeypatch):
+    import contextvars
+    marker = contextvars.ContextVar("marker", default="lost")
+    seen = []
+    def search(q):
+        seen.append(marker.get())
+        return [P.Paper(title=f"{q} paper", year=2024, source="stub")], "note", ["openalex"]
+    monkeypatch.setattr(subagents, "run_search", search)
+    marker.set("kept")
+    agent = build([AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1", "q2", "q3"]}, 1)]),
+                   AIMessage("ok"), AIMessage("Stopping here.")])
+    agent.invoke(lead.initial_input("topic"), {"configurable": {"thread_id": "t-ctx"}})
+    assert seen == ["kept"] * 3
+
+
+def test_failed_critique_keeps_the_draft(stubs, monkeypatch):
+    def broken(*a, **k):
+        raise ValueError("cut off")
+    monkeypatch.setattr(subagents, "run_critic", broken)
+    agent = build([
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
+        AIMessage("", tool_calls=[call("write_review", {"instructions": "x"}, 2)]),
+        AIMessage("", tool_calls=[call("critique_review", {}, 3)]),
+        AIMessage("Done, not scored."),
+    ])
+    config = {"configurable": {"thread_id": "t-crit-fail"}}
+    agent.invoke(lead.initial_input("topic"), config)
+    final = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config)
+    assert final["draft"] == "Review citing [P1] and [P2]." and "critique" not in final
+    note = [m for m in final["messages"] if m.type == "tool" and m.name == "critique_review"][0].text
+    assert "could not score" in note
+    assert all(t["status"] == "completed" for t in final["todos"])
+
+
+def test_lead_announcing_instead_of_calling_writer_is_nudged(stubs):
+    agent = build([
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
+        AIMessage("**Next step:** I'll hand the papers to the writer. Please approve the list."),
+        AIMessage("", tool_calls=[call("write_review", {"instructions": "thematic"}, 2)]),
+        AIMessage("", tool_calls=[call("critique_review", {}, 3)]),
+        AIMessage("Done."),
+    ])
+    config = {"configurable": {"thread_id": "t-announce"}}
+    agent.invoke(lead.initial_input("topic"), config)
+    snap = agent.get_state(config)
+    assert snap.interrupts, "the nudge leads to write_review and its approval pause"
+    nudges = [m for m in snap.values["messages"] if m.type == "human" and m.name == "review_guard"]
+    assert len(nudges) == 1 and "write_review" in nudges[0].text
+    final = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config)
+    assert final["draft"] == "Review citing [P1] and [P2]."
+
+
+def test_no_nudge_without_papers(stubs, monkeypatch):
+    monkeypatch.setattr(subagents, "run_search", lambda q: ([], "nothing found", []))
+    agent = build([
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
+        AIMessage("Too few papers were found for this topic."),
+    ])
+    final = agent.invoke(lead.initial_input("topic"), {"configurable": {"thread_id": "t-nopapers"}})
+    assert final["messages"][-1].text == "Too few papers were found for this topic."
+    assert not final.get("review_guard_nudges")

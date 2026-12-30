@@ -54,8 +54,46 @@ def _anthropic_model(model: str, effort: str, max_tokens: int, streaming: bool, 
     )
 
 
-def _groq_model(model: str, effort: str, max_tokens: int, thinking: bool = True):
+GROQ_TPM_LIMIT = 8000  # free tier: one request (prompt + max_tokens) may not exceed this
+
+
+def fit_max_tokens(prompt_chars: int, max_tokens: int, limit: int = GROQ_TPM_LIMIT) -> int:
+    """Groq counts a request's max_tokens toward its per-minute limit and rejects a
+    request larger than the limit outright (413). Shrink max_tokens to fit the room
+    the prompt leaves; prompt tokens are over-estimated at 3 characters each."""
+    room = limit - prompt_chars // 3 - 300
+    return max(512, min(max_tokens, room))
+
+
+def _groq_class():
     from langchain_groq import ChatGroq
+
+    class FittedChatGroq(ChatGroq):
+        """ChatGroq whose max_tokens shrinks for long prompts instead of failing."""
+
+        def _fit(self, messages: list, kwargs: dict) -> dict:
+            import json
+            chars = sum(len(str(m.content)) for m in messages) + len(json.dumps(kwargs.get("tools") or []))
+            kwargs["max_tokens"] = fit_max_tokens(chars, kwargs.get("max_tokens") or self.max_tokens or 4000)
+            return kwargs
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            return super()._generate(messages, stop, run_manager, **self._fit(messages, kwargs))
+
+        async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+            return await super()._agenerate(messages, stop, run_manager, **self._fit(messages, kwargs))
+
+        def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+            return super()._stream(messages, stop, run_manager, **self._fit(messages, kwargs))
+
+        def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+            return super()._astream(messages, stop, run_manager, **self._fit(messages, kwargs))
+
+    return FittedChatGroq
+
+
+def _groq_model(model: str, effort: str, max_tokens: int, thinking: bool = True):
+    ChatGroq = _groq_class()
 
     kwargs: dict = {}
     if model.startswith("openai/gpt-oss"):
@@ -72,6 +110,29 @@ def structured_method(settings: Settings | None = None) -> str:
     """Claude 5.6 rejects forced tool calls, so it needs json_schema; gpt-oss-120b
     on Groq supports json_schema too. Kept as a function so it can differ later."""
     return "json_schema"
+
+
+def structured(model: Any, schema: Any, settings: Settings | None = None):
+    """`model` returning `schema`. On Groq's gpt-oss models the schema is strict
+    (constrained decoding, so the reply always parses): without it gpt-oss-20b once
+    returned malformed JSON for the critic's rubric and the run failed. A reply that
+    still doesn't parse is retried once rather than ending the run."""
+    from langchain_core.exceptions import OutputParserException
+
+    s = settings or get_settings()
+    name = getattr(model, "model_name", "") or getattr(model, "model", "")
+    strict = True if s.provider == "groq" and str(name).startswith("openai/gpt-oss") else None
+    runnable = model.with_structured_output(schema, method=structured_method(s), strict=strict) if strict \
+        else model.with_structured_output(schema, method=structured_method(s))
+    if not hasattr(runnable, "with_retry"):  # test doubles
+        return runnable
+    retry_on: tuple[type[BaseException], ...] = (OutputParserException,)
+    try:  # Groq rejects a reply that doesn't match the schema with a 400 json_validate_failed
+        from groq import BadRequestError
+        retry_on += (BadRequestError,)
+    except ImportError:
+        pass
+    return runnable.with_retry(retry_if_exception_type=retry_on, stop_after_attempt=2)
 
 
 def lead_model(settings: Settings | None = None):
@@ -109,10 +170,10 @@ def judge_model(settings: Settings | None = None):
 
 
 def verifier_model(settings: Settings | None = None):
-    """Grades the writer's cited sentences (research_agent/grounding.py). Uses the
-    critic's model with room for one verdict per sentence."""
+    """Grades the writer's cited sentences (research_agent/grounding.py), with room
+    for one verdict per sentence. VERIFIER_MODEL, the critic's effort."""
     s = settings or get_settings()
-    return chat_model(s.critic_model, s.critic_effort, max_tokens=max(s.critic_max_tokens, 4000), settings=s)
+    return chat_model(s.verifier_model, s.critic_effort, max_tokens=max(s.critic_max_tokens, 4000), settings=s)
 
 
 def fixer_model(settings: Settings | None = None):

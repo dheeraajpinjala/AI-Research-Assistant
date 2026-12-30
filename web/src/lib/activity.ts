@@ -64,23 +64,34 @@ export function buildActivity(
       else if (opts.awaitingApproval && call.name === "write_review") status = "awaiting";
       else if (!opts.isLoading) status = "stopped";
 
-      const question = call.name === "research" ? String(call.args.sub_question ?? "") : undefined;
+      if (call.name === "research") {
+        // One call searches several sub-questions in parallel: show a row for each.
+        const reply = res ? textOf(res.content) : "";
+        researchQuestions(call.args).forEach((q, i) => {
+          const sources = events
+            .filter((e) => e.event === "source" && e.query === q && e.source)
+            .map((e) => ({ source: e.source!, count: e.count ?? 0 }));
+          const finished = events.some((e) => e.event === "finished" && e.question === q);
+          const line = reply.split("\n").find((l) => l.startsWith(`- '${q}':`));
+          items.push({
+            id: `${call.id}-${i}`, kind: "tool", tool: call.name, agent, title: TOOL_LABEL.research, detail: q,
+            result: line ? line.replace(`- '${q}': `, "") : undefined,
+            status: status === "running" && finished ? "done" : status,
+            sources: sources.length ? dedupeSources(sources) : undefined,
+          });
+        });
+        continue;
+      }
       const instructions = call.name === "write_review" ? String(call.args.instructions ?? "") : undefined;
-      const sources = question
-        ? events
-            .filter((e) => e.event === "source" && e.query === question && e.source)
-            .map((e) => ({ source: e.source!, count: e.count ?? 0 }))
-        : undefined;
       items.push({
         id: call.id,
         kind: "tool",
         tool: call.name,
         agent,
         title: TOOL_LABEL[call.name] ?? call.name,
-        detail: question ?? instructions ?? (call.name === "drop_papers" ? (call.args.refs as string[])?.join(", ") : undefined),
+        detail: instructions ?? (call.name === "drop_papers" ? (call.args.refs as string[])?.join(", ") : undefined),
         result: res ? firstLines(textOf(res.content), call.name === "critique_review" ? 1 : 2) : undefined,
         status,
-        sources: sources?.length ? dedupeSources(sources) : undefined,
       });
     }
     const text = textOf(m.content).trim();
@@ -89,6 +100,12 @@ export function buildActivity(
     }
   }
   return items;
+}
+
+/** Sub-questions of a research call (older runs used one `sub_question` per call). */
+export function researchQuestions(args: Record<string, unknown>): string[] {
+  if (Array.isArray(args.sub_questions)) return args.sub_questions.map(String);
+  return args.sub_question ? [String(args.sub_question)] : [];
 }
 
 function firstLines(text: string, n: number): string {
