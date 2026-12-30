@@ -31,4 +31,4 @@ services:
       # The web UI's address, so only it can call the server from a browser.
       # Comma-separated; "*" allows any site. Update it if the Vercel domain changes.
       - key: CORS_ALLOW_ORIGINS
-        value: https://ai-research-assistant-inky-five.vercel.app
+        value: https://dheeraaj-research-assistant.vercel.app,https://ai-research-assistant-inky-five.vercel.app
