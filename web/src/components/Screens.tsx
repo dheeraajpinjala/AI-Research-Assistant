@@ -104,8 +104,12 @@ const STEPS = ["Finding papers", "Analysing the papers", "Writing the review", "
 function currentStep(stages: Stage[]): number {
   const s = Object.fromEntries(stages.map((x) => [x.key, x.state]));
   if (s.critique === "active" || s.critique === "done") return 4;
-  if (s.write === "active" || s.write === "done" || s.approve === "done") return 3;
-  if (s.analyse === "active" || s.analyse === "done") return 2;
+  if (s.write === "active") return 3;
+  // Searching again after "Search for more papers" is back at step 1.
+  if (s.search === "active") return 1;
+  if (s.analyse === "active") return 2;
+  if (s.write === "done" || s.approve === "done") return 3;
+  if (s.analyse === "done") return 2;
   return 1;
 }
 
@@ -214,7 +218,7 @@ export function ApprovalScreen({ topic, request, papers, onDecide }: ApprovalPro
     <section className="screen approval">
       <p className="screen-topic">{topic}</p>
       <h1>{papers.length} papers found. Check them before the review is written.</h1>
-      <p className="muted lead-text">Untick any paper that doesn't belong. This is the only time you'll be asked; the writer and critic take it from here.</p>
+      <p className="muted lead-text">Untick any paper that doesn't belong, or ask for more. Once you approve, the writer and critic take it from here.</p>
 
       <ul className="paper-checklist">
         {papers.map((p) => {

@@ -405,8 +405,9 @@ class LeadWritesReviewGuard(AgentMiddleware):
         if not looks_like_review(last):
             # Ending with papers but no draft: usually it announced the next step, or
             # asked for approval in text, instead of calling write_review.
+            # Stopping is fine when the human said not to write; not when they asked for more papers.
             rejected = any(isinstance(m, ToolMessage) and m.name == "write_review" and m.status == "error"
-                           for m in state["messages"])  # the human said no: stopping is fine
+                           and "wants more papers" not in str(m.content) for m in state["messages"])
             if has_papers and not rejected and nudges < MAX_REVIEW_GUARD_NUDGES:
                 return {"messages": [HumanMessage(REVIEW_GUARD_NOT_CALLED, name="review_guard")],
                         "review_guard_nudges": nudges + 1, "jump_to": "model"}

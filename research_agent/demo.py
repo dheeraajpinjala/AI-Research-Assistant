@@ -15,6 +15,7 @@ Nothing produced here should be presented as a real review.
 
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -35,6 +36,16 @@ DEMO_SOURCES = ("openalex", "arxiv", "crossref")
 
 def _sub_questions(topic: str) -> list[str]:
     return [topic, f"{topic} methods and benchmarks", f"{topic} limitations and open problems"]
+
+
+MAX_DEMO_RESEARCH = 3  # the first search plus two "search for more papers" rounds
+_MORE_PAPERS = re.compile(r"wants more papers before writing:\s*(.+?)\.(?:\s+Also exclude|\s+Research this|\s*$)", re.S)
+
+
+def more_papers_request(rejection: str) -> str | None:
+    """What the reader asked to search for, from the UI's "Search for more papers" message."""
+    m = _MORE_PAPERS.search(rejection)
+    return m.group(1).strip() or None if m else None
 
 
 class DemoLeadModel(BaseChatModel):
@@ -61,16 +72,24 @@ class DemoLeadModel(BaseChatModel):
                 for i, (n, a) in enumerate(items)])
 
         qs = _sub_questions(topic)
+        last = done[-1] if done else None
+        rejected = [m for m in done if m.name == "write_review" and m.status == "error"]
         # The plan in the UI is kept by the tools (lead.plan_todos), as in a live run.
-        if "research" not in names:
+        if last is not None and last.name == "write_review" and last.status == "error":
+            wanted = more_papers_request(str(last.content))
+            if wanted and names.count("research") < MAX_DEMO_RESEARCH:
+                msg = calls(("research", {"sub_questions": [wanted]}))
+            else:
+                msg = AIMessage(f"Stopped before writing, as the reader asked. ({DEMO_NOTE})")
+        elif last is not None and last.name == "research" and rejected:
+            # More papers were found for the reader: ask for approval again.
+            msg = calls(("write_review", {"instructions": "Organise by sub-question; flag gaps."}))
+        elif "research" not in names:
             msg = calls(("research", {"sub_questions": qs}))
         elif "analyze_literature" not in names:
             msg = calls(("analyze_literature", {}))
         elif "write_review" not in names:
             msg = calls(("write_review", {"instructions": "Organise by sub-question; flag gaps."}))
-        elif done[-1].name == "write_review" and done[-1].status == "error":
-            msg = AIMessage(f"The reviewer rejected the paper set: {done[-1].content}\n\n"
-                            f"In a live run I would adjust the search and try again. ({DEMO_NOTE})")
         elif "critique_review" not in names:
             msg = calls(("critique_review", {}))
         else:
