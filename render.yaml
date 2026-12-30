@@ -26,6 +26,7 @@ services:
       # Live reviews allowed per day (UTC); Demo reviews are unlimited. 0 = no cap.
       - key: LIVE_REVIEWS_PER_DAY
         value: "5"
-      # The web UI's address, so only it can call the server from a browser. "*" allows any site.
+      # The web UI's address, so only it can call the server from a browser.
+      # Comma-separated; "*" allows any site. Update it if the Vercel domain changes.
       - key: CORS_ALLOW_ORIGINS
-        value: "*"
+        value: https://ai-research-assistant-inky-five.vercel.app
