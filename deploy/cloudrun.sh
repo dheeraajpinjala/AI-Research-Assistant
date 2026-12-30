@@ -71,7 +71,7 @@ case "${1:-}" in
       --allow-unauthenticated \
       --min-instances 0 --max-instances 1 --concurrency 40 \
       --cpu 1 --memory 1Gi --cpu-boost --timeout 3600 \
-      --set-env-vars "$env_vars" --set-secrets "$secrets"
+      --set-env-vars "$env_vars@LIVE_REVIEWS_PER_DAY=5" --set-secrets "$secrets"
     echo
     echo "Agent server: $(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format 'value(status.url)')"
     ;;

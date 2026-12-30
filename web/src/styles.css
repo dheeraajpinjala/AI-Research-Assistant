@@ -124,6 +124,8 @@ textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline
 .status-pill.approval { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 .status-pill.working { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
 .status-pill.stopped, .status-pill.missing { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
+.status-pill.sample { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.reviews.samples { flex: none; padding-bottom: 4px; }
 .demo-tag { font-size: 11px; color: var(--mute); }
 .forget { border: 0; background: none; color: var(--mute); padding: 4px 10px; font-size: 16px; opacity: 0; }
 .reviews li:hover .forget, .forget:focus-visible { opacity: 1; }
@@ -181,6 +183,8 @@ textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline
 .suggestion-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--accent); }
 .suggestion-field svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .suggestion-topic { font-size: 14px; line-height: 1.45; color: var(--ink); }
+.sample-link { margin-top: 22px; border: 0; background: none; color: var(--accent); font-size: 14px; font-weight: 500; padding: 4px 8px; border-radius: 8px; }
+.sample-link:hover { background: var(--accent-soft); }
 .btn.big { padding: 11px 26px; font-size: 15.5px; }
 
 .screen.working { padding-top: 4vh; display: flex; flex-direction: column; gap: 16px; }

@@ -6,6 +6,7 @@ import {
   saveReviewCopy, saveThread,
 } from "./lib/research";
 import { buildActivity } from "./lib/activity";
+import { SAMPLES, sampleNote } from "./lib/samples";
 import { buildStages, statusLine } from "./lib/stages";
 import { useReviewStatuses, type ReviewStatus } from "./lib/threadStatus";
 import { ReviewsList } from "./components/ReviewsList";
@@ -20,7 +21,12 @@ const STREAM_OPTS = {
 type View = "start" | "loading" | "working" | "approval" | "review" | "stopped";
 
 export default function App() {
-  const [mode, setMode] = useState<Mode>(() => (localStorage.getItem("research-assistant.mode") as Mode) || "live");
+  const [mode, setMode] = useState<Mode>(
+    // A hosted demo runs on a small free model quota, so it opens in Demo; Live is one click away.
+    () => (localStorage.getItem("research-assistant.mode") as Mode) || (IS_HOSTED ? "demo" : "live"),
+  );
+  const [sampleId, setSampleId] = useState<string | null>(null);
+  const sample = SAMPLES.find((x) => x.id === sampleId) ?? null;
   const [threadId, setThreadId] = useState<string | null>(null);
   const [threads, setThreads] = useState<SavedThread[]>(loadThreads);
   const [events, setEvents] = useState<AgentEvent[]>([]);
@@ -99,6 +105,7 @@ export default function App() {
   }, [threadId, view, state, busy]);
 
   const start = (newTopic: string) => {
+    setSampleId(null);
     setEvents([]);
     pendingTopic.current = newTopic;
     setThreadId(null);
@@ -114,6 +121,7 @@ export default function App() {
   };
 
   const openThread = (t: SavedThread) => {
+    setSampleId(null);
     if (t.id === threadId) return;
     setEvents([]);
     setMode(t.mode);
@@ -127,6 +135,7 @@ export default function App() {
   };
 
   const newReview = () => {
+    setSampleId(null);
     setThreadId(null);
     stream.switchThread(null);
     setEvents([]);
@@ -149,10 +158,24 @@ export default function App() {
             <svg viewBox="0 0 24 24" aria-hidden><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
         </div>
-        <button className="new-review" onClick={() => { newReview(); closeNav(); }} disabled={busy || view === "start"}>
+        <button className="new-review" onClick={() => { newReview(); closeNav(); }} disabled={busy || (view === "start" && !sample)}>
           <svg viewBox="0 0 24 24" aria-hidden><path d="M12 5v14M5 12h14" /></svg>
           New review
         </button>
+        <nav className="reviews samples" aria-label="Sample reviews">
+          <h2>Sample review</h2>
+          <ul>
+            {SAMPLES.map((x) => (
+              <li key={x.id} className={x.id === sampleId ? "active" : ""}>
+                <button className="review-item" disabled={busy} aria-current={x.id === sampleId ? "page" : undefined}
+                  onClick={() => { setSampleId(x.id); closeNav(); }}>
+                  <span className="review-topic">{x.topic}</span>
+                  <span className="review-meta"><span className="status-pill sample">Sample</span></span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
         <ReviewsList threads={threads} statuses={shownStatuses} activeId={threadId} busy={busy}
           onOpen={(t) => { openThread(t); closeNav(); }}
           onForget={(id) => { setThreads(removeThread(id)); if (id === threadId) newReview(); }} />
@@ -165,9 +188,9 @@ export default function App() {
           <button className="icon-btn nav-open-btn" onClick={() => setNavOpen(true)} aria-label="Open reviews">
             <svg viewBox="0 0 24 24" aria-hidden><path d="M4 7h16M4 12h16M4 17h16" /></svg>
           </button>
-          <span className="head-title">{view === "start" ? <span className="head-brand">Research Assistant</span> : topic}</span>
+          <span className="head-title">{sample ? sample.topic : view === "start" ? <span className="head-brand">Research Assistant</span> : topic}</span>
           {backend === "down" && <span className="conn down">Agent server offline</span>}
-          {view !== "start" && mode === "demo" && <span className="head-tag">Demo</span>}
+          {sample ? <span className="head-tag">Sample</span> : view !== "start" && mode === "demo" && <span className="head-tag">Demo</span>}
         </header>
 
         <main className="main">
@@ -179,23 +202,27 @@ export default function App() {
             </div>
           )}
 
-          {view === "start" && <StartScreen mode={mode} offline={backend === "down"} onModeChange={setMode} onStart={start} />}
-          {view === "loading" && <LoadingScreen />}
-          {view === "working" && (
+          {sample && <ReviewScreen key={sample.id} state={sample.state} items={[]} note={sampleNote(sample)} noteTone="info" />}
+          {!sample && view === "start" && (
+            <StartScreen mode={mode} offline={backend === "down"} onModeChange={setMode} onStart={start}
+              onOpenSample={SAMPLES.length ? () => setSampleId(SAMPLES[0].id) : undefined} />
+          )}
+          {!sample && view === "loading" && <LoadingScreen />}
+          {!sample && view === "working" && (
             <WorkingScreen topic={topic} stages={stages} status={status} papersFound={activePapers(state).length}
               items={activity} todos={state.todos ?? []} onStop={stopReview} />
           )}
-          {view === "approval" && request && (
+          {!sample && view === "approval" && request && (
             <ApprovalScreen key={stream.interrupt?.id ?? "hitl"} topic={topic} request={request} papers={activePapers(state)} onDecide={decide} />
           )}
-          {view === "review" && (
-            <ReviewScreen state={showCopy && copy ? copy : state} items={showCopy ? [] : activity}
+          {!sample && view === "review" && (
+            <ReviewScreen state={showCopy && copy ? copy : state} items={showCopy ? [] : activity} noteTone={showCopy ? "info" : "warn"}
               note={showCopy ? "This is the copy saved in your browser. The agent server has restarted since, so the activity log is gone."
                 : errorText ? `The last step didn't finish, so this may be an earlier draft. ${errorText}` : undefined} />
           )}
-          {view === "stopped" && (
+          {!sample && view === "stopped" && (
             <StoppedScreen topic={topic}
-              reason={errorText ?? "The review was stopped before it was written."}
+              reason={errorText ?? state.notice ?? "The review was stopped before it was written."}
               onRetry={() => start(topic)} onNew={newReview} />
           )}
         </main>

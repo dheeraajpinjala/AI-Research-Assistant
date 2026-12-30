@@ -22,6 +22,8 @@ LANGSMITH_TRACING=true.
 from __future__ import annotations
 
 import contextvars
+import threading
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, NotRequired
 
@@ -60,6 +62,8 @@ class ResearchState(AgentState):
     todos: NotRequired[list[dict[str, str]]]
     # Revisions the critique step made by itself after a "revise" verdict.
     auto_revisions: NotRequired[int]
+    # A message for the reader when the server declined to start the review.
+    notice: NotRequired[str]
 
 
 def _topic(runtime: ToolRuntime) -> str:
@@ -419,6 +423,43 @@ class LeadWritesReviewGuard(AgentMiddleware):
         }
 
 
+DAILY_LIMIT_NOTICE = ("Today's free Live reviews have all been used. Live reviews run on a free model "
+                      "quota; try again tomorrow, or start a Demo review, which is unlimited.")
+
+
+class DailyReviewLimit(AgentMiddleware):
+    """Stop new Live reviews once `limit` have started today (UTC), so a public demo
+    on a free model quota stays usable. Resuming a review (the approval step) is not
+    a new review and always goes through."""
+
+    state_schema = ResearchState
+
+    def __init__(self, limit: int):
+        super().__init__()
+        self.limit = limit
+        self._lock = threading.Lock()
+        self._day = ""
+        self._count = 0
+
+    def _take(self) -> bool:
+        today = datetime.now(timezone.utc).date().isoformat()
+        with self._lock:
+            if today != self._day:
+                self._day, self._count = today, 0
+            if self._count >= self.limit:
+                return False
+            self._count += 1
+            return True
+
+    @hook_config(can_jump_to=["end"])
+    def before_agent(self, state: ResearchState, runtime: Any) -> dict[str, Any] | None:
+        if any(isinstance(m, AIMessage) for m in state.get("messages", [])):
+            return None  # an existing review carrying on
+        if self._take():
+            return None
+        return {"messages": [AIMessage(DAILY_LIMIT_NOTICE)], "notice": DAILY_LIMIT_NOTICE, "jump_to": "end"}
+
+
 def _needs_approval(request: Any) -> bool:
     return not request.state.get("draft")
 
@@ -442,8 +483,10 @@ def _context_middleware(s: Settings) -> list:
     )])]
 
 
-def build_agent(checkpointer: Any = None, settings: Settings | None = None, model: Any = None):
-    """Build the compiled lead agent (a LangGraph graph)."""
+def build_agent(checkpointer: Any = None, settings: Settings | None = None, model: Any = None,
+                daily_limit: int = 0):
+    """Build the compiled lead agent (a LangGraph graph). `daily_limit` caps new
+    reviews per day; the live server graph passes LIVE_REVIEWS_PER_DAY."""
     s = settings or get_settings()
     return create_agent(
         model or models.lead_model(s),
@@ -467,6 +510,7 @@ def build_agent(checkpointer: Any = None, settings: Settings | None = None, mode
             ToolRetryMiddleware(tools=["research"], max_retries=1),
             LeadWritesReviewGuard(),
             *_context_middleware(s),
+            *([DailyReviewLimit(daily_limit)] if daily_limit else []),
             AnthropicPromptCachingMiddleware(unsupported_model_behavior="ignore"),
         ],
         checkpointer=checkpointer,
@@ -486,7 +530,7 @@ def _trace_config(mode: str, s: Settings | None = None) -> dict[str, Any]:
 def make_graph():
     """Entry point for `langgraph dev` / LangGraph Studio (it supplies its own checkpointer)."""
     s = get_settings()
-    return build_agent(settings=s).with_config(_trace_config("live", s))
+    return build_agent(settings=s, daily_limit=s.live_reviews_per_day).with_config(_trace_config("live", s))
 
 
 def make_demo_graph():

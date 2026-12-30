@@ -369,3 +369,22 @@ def test_no_nudge_without_papers(stubs, monkeypatch):
     final = agent.invoke(lead.initial_input("topic"), {"configurable": {"thread_id": "t-nopapers"}})
     assert final["messages"][-1].text == "Too few papers were found for this topic."
     assert not final.get("review_guard_nudges")
+
+
+def test_daily_limit_stops_new_reviews_but_not_resumes(stubs):
+    script = [
+        AIMessage("", tool_calls=[call("research", {"sub_questions": ["q1"]}, 1)]),
+        AIMessage("", tool_calls=[call("write_review", {"instructions": "x"}, 2)]),
+        AIMessage("", tool_calls=[call("critique_review", {}, 3)]),
+        AIMessage("Done."),
+    ]
+    agent = lead.build_agent(checkpointer=InMemorySaver(), model=ScriptedModel(messages=iter(script)), daily_limit=1)
+
+    first = {"configurable": {"thread_id": "t-limit-1"}}
+    paused = agent.invoke(lead.initial_input("topic"), first)
+    assert paused.get("__interrupt__")  # the one allowed review reaches the approval step
+    second = agent.invoke(lead.initial_input("other topic"), {"configurable": {"thread_id": "t-limit-2"}})
+    assert second["notice"] == lead.DAILY_LIMIT_NOTICE and not second.get("papers")
+    # Approving the first review is not a new review, so it still finishes.
+    done = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), first)
+    assert done.get("draft")

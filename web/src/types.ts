@@ -83,6 +83,7 @@ export interface ResearchState {
   draft?: string;
   critique?: Critique;
   verification?: Verification | null;
+  notice?: string; // why the server declined to start the review (daily limit)
 }
 
 // The claim check's result for each cited sentence (research_agent/grounding.py).

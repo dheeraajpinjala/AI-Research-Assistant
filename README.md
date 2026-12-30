@@ -143,34 +143,24 @@ The menu inside the box picks how the review is written:
 
 The dev server proxies `/api` to the agent server. To point it somewhere else, set `LANGGRAPH_DEV_URL` (proxy target) or `VITE_LANGGRAPH_API_URL` (see `web/.env.example`).
 
-## Deploy (free)
+## Deploy (free, no card)
 
-The agent server runs on **Google Cloud Run** and the UI on **Vercel**. Both fit their free tiers: Cloud Run's monthly allowance (about 2M requests and 180k vCPU-seconds) is far more than Groq's free quota of a few reviews a day can use, and Vercel's Hobby plan hosts the static UI.
+A showcase setup: the agent server on **Render**'s free plan and the UI on **Vercel**'s Hobby plan. Neither asks for a card.
 
-The server runs `langgraph dev` in a container, on one instance, with reviews kept in that instance's memory. They are lost when Cloud Run stops the idle container, so the UI keeps a copy of every finished review in the browser and shows it when the server no longer has it. Reviews still in progress are lost if the container stops.
+- **Render free:** 512 MB and a tenth of a CPU (the server uses about 290 MB). It sleeps after 15 idle minutes and takes about a minute to wake, so the first visit after a quiet spell waits.
+- **Reviews live in the server's memory** and are lost when it sleeps or redeploys. The browser keeps a copy of every finished review and shows it when the server no longer has it. A review still in progress is lost if the server stops.
+- **A sample review ships inside the UI** (`web/src/samples/`), so visitors can read real output at once, even while the server wakes.
+- **The hosted site opens in Demo mode**, which calls no model and is unlimited. Live reviews are capped at `LIVE_REVIEWS_PER_DAY` (5) so the Groq free quota lasts; after that, new Live reviews get a notice. The count resets at midnight UTC and when the server restarts.
 
-**1. Agent server (Cloud Run).** Install the [gcloud CLI](https://cloud.google.com/sdk/docs/install), sign in, and create a project with a billing account attached (needed even for the free tier; set a budget alert in the Billing console). Then:
+**1. Agent server (Render).** Sign in to [Render](https://render.com) with GitHub, choose **New > Blueprint**, and pick this repository. Render reads `render.yaml`, builds the `Dockerfile`, and asks for `GROQ_API_KEY` and `LANGSMITH_API_KEY` (leave the second empty and set `LANGSMITH_TRACING` to `false` if you don't use LangSmith). The service URL looks like `https://research-assistant-xxxx.onrender.com`.
 
-```bash
-gcloud auth login
-gcloud config set project YOUR_PROJECT_ID
-deploy/cloudrun.sh secrets
-deploy/cloudrun.sh deploy
-```
-
-`secrets` enables the APIs and asks for `GROQ_API_KEY` (required), `LANGSMITH_API_KEY` and `S2_API_KEY` (optional) at a hidden prompt, storing them in Secret Manager. `deploy` builds the `Dockerfile` with Cloud Build and prints the server's URL. Traces go to the `production` environment of the `research-assistant` agent in LangSmith.
-
-**2. UI (Vercel).** Import the GitHub repository in Vercel with **Root Directory** set to `web`, and add the environment variable `VITE_LANGGRAPH_API_URL` = the Cloud Run URL. Or from a terminal:
+**2. UI (Vercel).** Sign in to [Vercel](https://vercel.com) with GitHub, import this repository with **Root Directory** set to `web`, and add the environment variable `VITE_LANGGRAPH_API_URL` = the Render URL. Or from a terminal:
 
 ```bash
-cd web && vercel --prod --build-env VITE_LANGGRAPH_API_URL=https://YOUR-SERVICE-URL
+cd web && vercel --prod --build-env VITE_LANGGRAPH_API_URL=https://YOUR-SERVICE.onrender.com
 ```
 
-**3. Lock the server to the UI.** Redeploy with the Vercel address so other sites can't call the server from a browser:
-
-```bash
-deploy/cloudrun.sh deploy https://YOUR-APP.vercel.app
-```
+**3. Optional: lock the server to the UI.** In Render, set `CORS_ALLOW_ORIGINS` to the Vercel address (for example `https://your-app.vercel.app`) so other sites can't call the server from a browser.
 
 To test the container locally first:
 
@@ -179,6 +169,8 @@ docker build -t research-assistant . && docker run -p 8080:8080 --env-file .env 
 ```
 
 `deploy/constraints.txt` pins the package versions the app was tested with. After upgrading packages, regenerate it with `.venv/bin/python deploy/freeze.py` before deploying.
+
+**Alternative: Google Cloud Run** (faster, no sleep; needs a billing card even within the free tier). `deploy/cloudrun.sh secrets` stores the keys in Secret Manager and `deploy/cloudrun.sh deploy [UI_URL]` builds and deploys one instance; see the comments at the top of the script.
 
 ## Evaluation
 
@@ -242,6 +234,7 @@ Offline: database parsers on sample payloads, deduplication, ranking, the paper-
 ├── langgraph.json             # LangGraph Studio / `langgraph dev`
 ├── langgraph.deploy.json      # the same graphs, for the container (no .env)
 ├── Dockerfile                 # agent server image for Cloud Run
+├── render.yaml                # Render Blueprint (free plan)
 ├── deploy/                    # cloudrun.sh, pinned package versions
 ├── research_agent/
 │   ├── lead.py                # Research Lead: tools, middleware, state

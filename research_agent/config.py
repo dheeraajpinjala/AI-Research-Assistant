@@ -171,6 +171,9 @@ class Settings:
     search_concurrency: int = field(default_factory=lambda: _int("SEARCH_CONCURRENCY", 3))
     # Revisions `critique_review` makes by itself after a "revise" verdict.
     auto_revisions: int = field(default_factory=lambda: _int("AUTO_REVISIONS", 1))
+    # Live reviews the server starts per day (UTC), for a public demo on a free model
+    # quota. Counted in memory, so a restart resets it. 0 means no cap.
+    live_reviews_per_day: int = field(default_factory=lambda: _int("LIVE_REVIEWS_PER_DAY", 0))
     # After each draft, grade every cited sentence against its papers and rewrite
     # or remove the ones that claim more than the papers say (two extra model calls).
     verify_claims: bool = field(default_factory=lambda: _env("VERIFY_CLAIMS", "1") == "1")

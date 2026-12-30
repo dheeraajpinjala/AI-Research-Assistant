@@ -20,9 +20,11 @@ const MODE_NOTE: Record<Mode, string> = {
 
 // ── 1. Start ────────────────────────────────────────────────────────────
 
-type StartProps = { mode: Mode; offline: boolean; onModeChange: (m: Mode) => void; onStart: (topic: string) => void };
+type StartProps = {
+  mode: Mode; offline: boolean; onModeChange: (m: Mode) => void; onStart: (topic: string) => void; onOpenSample?: () => void;
+};
 
-export function StartScreen({ mode, offline, onModeChange, onStart }: StartProps) {
+export function StartScreen({ mode, offline, onModeChange, onStart, onOpenSample }: StartProps) {
   const [topic, setTopic] = useState("");
   const [error, setError] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
@@ -86,6 +88,11 @@ export function StartScreen({ mode, offline, onModeChange, onStart }: StartProps
           </button>
         ))}
       </div>
+      {onOpenSample && (
+        <button type="button" className="sample-link" onClick={onOpenSample}>
+          Or read a finished review first <span aria-hidden>→</span>
+        </button>
+      )}
     </section>
   );
 }
@@ -273,9 +280,10 @@ interface ReviewProps {
   state: ResearchState;
   items: ActivityItem[];
   note?: string;
+  noteTone?: "warn" | "info";
 }
 
-export function ReviewScreen({ state, items, note }: ReviewProps) {
+export function ReviewScreen({ state, items, note, noteTone = "warn" }: ReviewProps) {
   const c = state.critique;
   const cc = c?.citation_check;
   const cited = cc ? cc.cited.length : citedRefs(state.draft ?? "").length;
@@ -302,7 +310,7 @@ export function ReviewScreen({ state, items, note }: ReviewProps) {
         </div>
         <button className="btn primary" onClick={() => downloadReview(state)}>Download</button>
       </div>
-      {note && <p className="banner warn">{note}</p>}
+      {note && <p className={`banner ${noteTone}`}>{note}</p>}
 
       <SourceCheck verification={state.verification} />
 

@@ -1,0 +1,31 @@
+# Render Blueprint: the agent server on Render's free plan (New > Blueprint in the dashboard).
+# Free web services sleep after 15 idle minutes and take about a minute to wake.
+services:
+  - type: web
+    name: research-assistant
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /ok
+    autoDeploy: true
+    envVars:
+      - key: MODEL_PROVIDER
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false        # Render asks for it when you create the service
+      - key: LANGSMITH_API_KEY
+        sync: false        # optional: leave empty and set LANGSMITH_TRACING to false
+      - key: LANGSMITH_TRACING
+        value: "true"
+      - key: LANGSMITH_ENDPOINT
+        value: https://aws.api.smith.langchain.com
+      - key: LANGSMITH_AGENT_ID
+        value: research-assistant
+      - key: LANGSMITH_AGENT_ENVIRONMENT
+        value: production
+      # Live reviews allowed per day (UTC); Demo reviews are unlimited. 0 = no cap.
+      - key: LIVE_REVIEWS_PER_DAY
+        value: "5"
+      # The web UI's address, so only it can call the server from a browser. "*" allows any site.
+      - key: CORS_ALLOW_ORIGINS
+        value: "*"
